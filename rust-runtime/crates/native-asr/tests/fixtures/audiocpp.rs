@@ -60,7 +60,14 @@ pub extern "C" fn audiocpp_abi_version() -> u32 {
 }
 #[no_mangle]
 pub extern "C" fn audiocpp_last_error() -> Str {
-    c"fixture detail".as_ptr()
+    match scenario().as_str() {
+        "gpu_pressure" if std::env::var_os("LW_FIXTURE_PRESSURE")
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .as_deref() == Some("unsupported") => c"unsupported CUDA device architecture".as_ptr(),
+        "gpu_pressure" => c"failed to allocate confucius4_r2t2.audio_encoder.weights backend weight buffer".as_ptr(),
+        "gpu_unsupported" => c"unsupported CUDA device architecture".as_ptr(),
+        _ => c"fixture detail".as_ptr(),
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn audiocpp_registry_create(_: Str, out: *mut Handle) -> i32 {
@@ -110,6 +117,14 @@ pub unsafe extern "C" fn audiocpp_session_create(
         b.device,
         b.threads
     ));
+    if string(b.backend) == "cuda" {
+        if scenario() == "gpu_unsupported" { return 4; }
+        if scenario() == "gpu_pressure"
+            && std::path::Path::new(&std::env::var_os("LW_FIXTURE_PRESSURE").unwrap()).exists()
+        {
+            return 4;
+        }
+    }
     *out = allocate("session");
     status("session_create")
 }

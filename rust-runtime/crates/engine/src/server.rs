@@ -11,6 +11,20 @@ use std::{
     time::{Duration, Instant},
 };
 type R<T> = Result<T, String>;
+const CUDA_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+fn cuda_allocation_error(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    [
+        "failed to allocate",
+        "out of memory",
+        "cuda_error_out_of_memory",
+        "cudaerrormemoryallocation",
+    ]
+    .iter()
+    .any(|detail| error.contains(detail))
+}
+
 fn merge(mut a: V, b: &V) -> V {
     if let (Some(dst), Some(src)) = (a.as_object_mut(), b.as_object()) {
         dst.extend(src.clone())
@@ -85,6 +99,7 @@ struct Server<'a> {
     enhance_enabled: bool,
     enhancer: Option<light_whisper_reuse::RealtimeEnhancer>,
     backend: Backend,
+    cuda_retry_at: Option<Instant>,
     device: V,
     last_id: u64,
     active: Option<Session>,
@@ -117,6 +132,17 @@ impl Server<'_> {
             &self.base(),
         )
     }
+    fn use_backend(&mut self, backend: Backend, replacement: Option<Recognition>) {
+        if let Some(old) = replacement.and_then(|new| self.runtime.replace(new)) {
+            let (calls, rejected, ms) = old.vad_stats();
+            self.past_vad.0 += calls;
+            self.past_vad.1 += rejected;
+            self.past_vad.2 += ms;
+        }
+        self.backend = backend;
+        self.device = device::describe(backend == Backend::Cuda, self.qwen());
+        self.suspended = false;
+    }
     fn init(&mut self) -> Result<(), V> {
         if self.loaded() {
             return Ok(());
@@ -132,6 +158,7 @@ impl Server<'_> {
             .filter(|n| *n > 0)
             .ok_or_else(|| self.err("init_error", "invalid native thread count"))?;
         let mut reasons = Vec::new();
+        let mut retry_cuda = false;
         for (name, b) in [("cuda", Backend::Cuda), ("cpu", Backend::Cpu)] {
             if !self
                 .assets
@@ -154,6 +181,9 @@ impl Server<'_> {
                 Ok(engine) => engine,
                 Err(error) => {
                     eprintln!("{name}: {error}");
+                    if b == Backend::Cuda {
+                        retry_cuda = cuda_allocation_error(&error);
+                    }
                     reasons.push(error);
                     continue;
                 }
@@ -171,15 +201,8 @@ impl Server<'_> {
                     }
                 }
             }
-            if let Some(old) = replacement.and_then(|new| self.runtime.replace(new)) {
-                let (calls, rejected, ms) = old.vad_stats();
-                self.past_vad.0 += calls;
-                self.past_vad.1 += rejected;
-                self.past_vad.2 += ms;
-            }
-            self.backend = b;
-            self.device = device::describe(b == Backend::Cuda, self.qwen());
-            self.suspended = false;
+            self.use_backend(b, replacement);
+            self.cuda_retry_at = retry_cuda.then(|| Instant::now() + CUDA_RETRY_DELAY);
             self.last_id = 0;
             return Ok(());
         }
@@ -486,21 +509,45 @@ impl Server<'_> {
             _ => json!({"success":false,"error":format!("未知命令: {action}")}),
         }
     }
-    fn tick(&mut self) {
-        if self.idle > 0
-            && self.loaded()
-            && self.active.is_none()
-            && self.last.elapsed() >= Duration::from_secs(self.idle)
-            && let Some(r) = &mut self.runtime
-        {
-            match r.suspend() {
+    fn tick(&mut self) -> Option<Duration> {
+        if self.active.is_some() || self.suspended {
+            return None;
+        }
+        let runtime = self.runtime.as_mut()?;
+        let idle_at = (self.idle > 0).then(|| self.last + Duration::from_secs(self.idle));
+        let now = Instant::now();
+        if idle_at.is_some_and(|at| now >= at) {
+            match runtime.suspend() {
                 Ok(()) => {
                     self.enhancer = None;
-                    self.suspended = true
+                    self.suspended = true;
+                    self.cuda_retry_at = None;
+                    return None;
                 }
-                Err(e) => eprintln!("idle: {e}"),
+                Err(e) => {
+                    eprintln!("idle: {e}");
+                    return Some(Duration::from_secs(1));
+                }
             }
         }
+        if self.cuda_retry_at.is_some_and(|at| now >= at) {
+            match runtime.open_with_backend(Backend::Cuda) {
+                Ok(cuda) => {
+                    self.use_backend(Backend::Cuda, Some(cuda));
+                    self.cuda_retry_at = None;
+                }
+                Err(e) => {
+                    eprintln!("cuda: {e}");
+                    self.cuda_retry_at =
+                        cuda_allocation_error(&e).then(|| Instant::now() + CUDA_RETRY_DELAY);
+                }
+            }
+        }
+        idle_at
+            .into_iter()
+            .chain(self.cuda_retry_at)
+            .min()
+            .map(|at| at.saturating_duration_since(Instant::now()))
     }
 }
 pub fn run(name: &str, family: Family) -> R<()> {
@@ -520,6 +567,7 @@ pub fn run(name: &str, family: Family) -> R<()> {
         suspended: false,
         past_vad: (0, 0, 0.),
         backend: Backend::Cpu,
+        cuda_retry_at: None,
         device: device::describe(false, family == Family::Qwen),
         active: None,
         last_id: 0,
@@ -557,24 +605,15 @@ pub fn run(name: &str, family: Family) -> R<()> {
         }
     });
     loop {
-        server.tick();
-        let line = if server.idle == 0
-            || server.suspended
-            || !server.loaded()
-            || server.active.is_some()
-        {
-            match rx.recv() {
+        let line = if let Some(timeout) = server.tick() {
+            match rx.recv_timeout(timeout) {
                 Ok(s) => s,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => break,
             }
         } else {
-            match rx.recv_timeout(
-                Duration::from_secs(server.idle)
-                    .saturating_sub(server.last.elapsed())
-                    .max(Duration::from_millis(10)),
-            ) {
+            match rx.recv() {
                 Ok(s) => s,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => break,
             }
         };

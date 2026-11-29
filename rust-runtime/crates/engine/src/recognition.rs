@@ -486,6 +486,17 @@ impl Recognition {
         Ok(Self { spec, runtime })
     }
 
+    pub fn open_with_backend(&self, backend: Backend) -> R<Self> {
+        let spec = &self.spec;
+        Self::open(
+            &spec.resources,
+            &spec.model,
+            spec.family,
+            backend,
+            spec.threads,
+        )
+    }
+
     pub fn start(&mut self, context: &str, lang: &str) -> R<()> {
         match &mut self.runtime {
             Runtime::R2(r) => r.start(context, lang),

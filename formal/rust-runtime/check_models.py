@@ -21,6 +21,8 @@ MODELS = {
         **{name: "ExactRegions" for name in ("lateStart","shortGap","staleCandidate","staleSilence","truncateTail")}},
     "product/EngineLifecycle": {"none": None, "idle": "OwnedRuntime", "id": "AlignedAudio",
         "offset": "AlignedAudio", "finish": "NoStaleCompletion"},
+    "product/CudaRecovery": {"recovery-correct": None, "recovery-no-wakeup": TEMPORAL,
+        **{"recovery-" + name: "SafeRetry" for name in ("early", "permanent", "active", "priority", "drop", "spin", "reset")}},
     "product/WakeBackend": {"wake": None, "wake-no-fallback": "AvailableBackendUsed"},
 }
 BINDINGS = {
@@ -28,6 +30,7 @@ BINDINGS = {
     "cli/NativeCliSession": ["cli/src/main.rs", "cli/src/client.rs", "cli/src/protocol.rs"],
     "vad/VadBoundaries": ["vad/src/lib.rs", "vad/src/native.rs", "vad/native/adapter.cpp"],
     "product/EngineLifecycle": ["engine/src/server.rs"],
+    "product/CudaRecovery": ["engine/src/server.rs", "engine/src/recognition.rs"],
     "product/WakeBackend": ["engine/src/server.rs", "engine/src/recognition.rs"],
     "cli-bootstrap/CliBootstrap": ["cli/src/standalone.rs", "cli/src/config.rs"],
 }

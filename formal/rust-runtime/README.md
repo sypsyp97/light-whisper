@@ -8,9 +8,10 @@ From the repository root, run `python formal/rust-runtime/check_models.py --java
 | NativeCliSession | CLI `session`, `dispatch`, `Client::ready/request/close` and wire validation | Two user records, lazy child ownership, failure and exit. Two explicit witnesses show a reused child and retired failed child. |
 | VadBoundaries | VAD `probabilities`, `speech_timestamps` and segmentation after smoothing | Five finite flag sequences. Float inference and real sample boundaries are checked separately by the VAD integration tests. |
 | EngineLifecycle | `Server::stream`, `Server::init`, idle suspension and process teardown | Two session IDs, offset admission, replacement and stale completion |
+| CudaRecovery | CPU fallback eligibility, retry deadline, stream ownership and idle suspension | Two session IDs and a finite deadline abstraction. Fair idle processing upgrades CPU when CUDA becomes available. |
 | WakeBackend | Engine idle suspension and `Recognition::resume`/server backend selection | One CUDA loss with CPU available. A fair wake must finish on CPU. |
 | CliBootstrap | `standalone::discover`, archive extraction, cache publication and CLI configuration | Two competing clients, selection, privately staged files, failure and cleanup. The dedicated bootstrap runner owns the generated configurations. |
 
-The runner currently checks six positive configurations, 29 fault controls and nine reachability witnesses. Safety controls require TLC exit 12 and the named invariant. Progress controls require exit 13 and the temporal counterexample. Positives require exit zero with no states left on the queue. These results concern the bounded models. Source changes require fresh correspondence review and replay of the relevant native tests.
+The runner currently checks seven positive configurations, 37 fault controls and nine reachability witnesses. Safety controls require TLC exit 12 and the named invariant. Progress controls require exit 13 and the temporal counterexample. Positives require exit zero with no states left on the queue. These results concern the bounded models. Source changes require fresh correspondence review and replay of the relevant native tests.
 
 Detailed property assumptions for VAD, product session ownership and standalone CLI cache operations are in their model directories.
