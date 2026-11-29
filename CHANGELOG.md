@@ -1,10 +1,5 @@
 # Changelog
 
-## 1.9.0 — 2026-11-29
-
-- Add an optional offline Chinese number formatter under Settings → Input Method. It writes supported model names and clock times as digits, including when AI Polish is off. History retains the original transcription.
-- Improve Grok Build and ChatGPT device sign-in. You can cancel a pending sign-in, retry it, and keep an existing session while connecting an account.
-
 ## 1.8.3 — 2026-11-26
 
 - Dismiss older paste warnings when a later dictation is sent successfully. Failed dictations still offer a Copy action for eight seconds.

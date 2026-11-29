@@ -184,9 +184,6 @@ export function completeOpenaiCodexOauthDeviceCode(
 ): Promise<OpenaiCodexOauthStatus> {
   return invokeCommand<OpenaiCodexOauthStatus>("complete_openai_codex_oauth_device_code", { challenge });
 }
-export function cancelOpenaiCodexOauthDeviceCode(challenge: OpenaiCodexOauthDeviceCodeChallenge): Promise<boolean> {
-  return invokeCommand<boolean>("cancel_openai_codex_oauth_device_code", { challenge });
-}
 export const logoutOpenaiCodexOauth = createNoArgCommand<void>("logout_openai_codex_oauth");
 export const getGrokBuildOauthStatus = createNoArgCommand<GrokBuildOauthStatus>("get_grok_build_oauth_status");
 export const loginGrokBuildOauth = createNoArgCommand<GrokBuildOauthStatus>("login_grok_build_oauth");
@@ -195,9 +192,6 @@ export function completeGrokBuildOauthDeviceCode(
   challenge: GrokBuildOauthDeviceCodeChallenge
 ): Promise<GrokBuildOauthStatus> {
   return invokeCommand<GrokBuildOauthStatus>("complete_grok_build_oauth_device_code", { challenge });
-}
-export function cancelGrokBuildOauthDeviceCode(challenge: GrokBuildOauthDeviceCodeChallenge): Promise<boolean> {
-  return invokeCommand<boolean>("cancel_grok_build_oauth_device_code", { challenge });
 }
 export const logoutGrokBuildOauth = createNoArgCommand<void>("logout_grok_build_oauth");
 
@@ -219,10 +213,6 @@ export function setInputDevice(name?: string | null): Promise<void> {
 
 export function setInputMethodCommand(method: string): Promise<void> {
   return invokeCommand<void>("set_input_method", { method });
-}
-
-export function setLocalNumberFormatting(enabled: boolean): Promise<void> {
-  return invokeCommand<void>("set_local_number_formatting", { enabled });
 }
 
 export function setSoundEnabled(enabled: boolean): Promise<void> {

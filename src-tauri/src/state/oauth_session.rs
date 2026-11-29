@@ -19,14 +19,11 @@ struct OAuthSessionInner<T> {
 struct OAuthPendingChallenge {
     operation: OAuthOperation,
     binding: String,
-    // Keeping the sender here ties the poll's lifetime to the issued challenge.
-    poll: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 pub struct OAuthLoginOperation<'a, T: Clone> {
     owner: &'a OAuthSessionState<T>,
     operation: OAuthOperation,
-    cancelled: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 impl<T: Clone> Default for OAuthSessionState<T> {
@@ -69,7 +66,6 @@ impl<T: Clone> OAuthSessionState<T> {
         OAuthLoginOperation {
             owner: self,
             operation,
-            cancelled: None,
         }
     }
 
@@ -105,52 +101,27 @@ impl<T: Clone> OAuthSessionState<T> {
         {
             return Ok(false);
         }
-        inner.pending_challenge = Some(OAuthPendingChallenge {
-            operation,
-            binding,
-            poll: None,
-        });
+        inner.pending_challenge = Some(OAuthPendingChallenge { operation, binding });
         Ok(true)
     }
 
     pub fn claim_challenge(&self, binding: &str) -> Option<OAuthLoginOperation<'_, T>> {
         let mut inner = self.inner.lock();
-        let generation = inner.generation;
-        let pending = inner.pending_challenge.as_mut()?;
-        if pending.binding != binding || generation != pending.operation.0 || pending.poll.is_some()
-        {
+        let pending = inner.pending_challenge.as_ref()?;
+        if pending.binding != binding || inner.generation != pending.operation.0 {
             return None;
         }
-        let operation = pending.operation;
-        let (cancel, cancelled) = tokio::sync::oneshot::channel();
-        pending.poll = Some(cancel);
+        let operation = inner.pending_challenge.take()?.operation;
         inner.login_pending = true;
         inner.login_owner = Some(operation);
         Some(OAuthLoginOperation {
             owner: self,
             operation,
-            cancelled: Some(cancelled),
         })
     }
 
     pub async fn lock_refresh(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.refresh.lock().await
-    }
-
-    pub fn cancel_challenge(&self, binding: &str) -> bool {
-        let mut inner = self.inner.lock();
-        if inner
-            .pending_challenge
-            .as_ref()
-            .is_none_or(|pending| pending.binding != binding)
-        {
-            return false;
-        }
-        inner.pending_challenge = None;
-        inner.login_pending = false;
-        inner.login_owner = None;
-        inner.generation = next_generation(inner.generation);
-        true
     }
 
     pub fn commit(
@@ -198,11 +169,10 @@ impl<T: Clone> OAuthSessionState<T> {
         if inner
             .pending_challenge
             .as_ref()
-            .is_some_and(|pending| pending.operation == operation && pending.poll.is_none())
+            .is_some_and(|pending| pending.operation == operation)
         {
             return;
         }
-        inner.pending_challenge = None;
         inner.generation = next_generation(inner.generation);
     }
 
@@ -248,20 +218,6 @@ fn next_generation(generation: u64) -> u64 {
 impl<T: Clone> OAuthLoginOperation<'_, T> {
     pub fn token(&self) -> OAuthOperation {
         self.operation
-    }
-
-    pub async fn until_cancelled<R>(
-        &mut self,
-        work: impl std::future::Future<Output = Result<R, String>>,
-    ) -> Result<R, String> {
-        match self.cancelled.as_mut() {
-            Some(cancelled) => tokio::select! {
-                biased;
-                _ = cancelled => Err("DEVICE_AUTH_CANCELLED".into()),
-                result = work => result,
-            },
-            None => work.await,
-        }
     }
 }
 

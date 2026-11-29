@@ -17,14 +17,6 @@ pub async fn start_grok_build_oauth_device_code(
 }
 
 #[tauri::command]
-pub fn cancel_grok_build_oauth_device_code(
-    state: tauri::State<'_, AppState>,
-    challenge: grok_build_oauth_service::GrokBuildOauthDeviceCodeChallenge,
-) -> bool {
-    grok_build_oauth_service::cancel_device_code_login(state.inner(), &challenge)
-}
-
-#[tauri::command]
 pub async fn complete_grok_build_oauth_device_code(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, AppState>,

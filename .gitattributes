@@ -44,8 +44,3 @@ src-tauri/src/services/funasr_service/protocol.rs text eol=crlf
 src-tauri/src/state/app_state.rs text eol=crlf
 src-tauri/src/utils/paths.rs text eol=crlf
 src/hooks/useAsrEngineSettings.ts text eol=crlf
-
-src-tauri/src/services/number_format.rs text eol=lf
-src-tauri/src/services/number_format/*.txt text eol=lf
-src-tauri/src/services/number_format/*.i8 binary
-scripts/fixtures/number_format_holdout*.json text eol=lf

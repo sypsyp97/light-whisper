@@ -1819,21 +1819,6 @@ mod tests {
     use crate::state::user_profile::{LlmReasoningMode, PolishStructureLevel};
 
     #[test]
-    fn local_number_formatting_remains_available_through_ai_off_passthrough() {
-        let original = "苹果十三 Pro Max，九点二十五分，十二生肖。";
-        let formatted = "苹果13 Pro Max，9:25，十二生肖。";
-        for (enabled, expected) in [(false, original), (true, formatted)] {
-            let prepared = crate::services::prepare_dictation_text(original, enabled);
-            let outcome = passthrough_unless_required(&prepared, false, "disabled")
-                .map(PolishOutcome::passthrough)
-                .unwrap();
-            assert_eq!(outcome.text, expected);
-            assert!(!outcome.executed);
-            assert!(outcome.provider.is_none());
-            assert!(outcome.model.is_none());
-        }
-    }
-    #[test]
     fn polish_input_preserves_symbols_and_splits_cdata() {
         let content = render_polish_user_content(
             Some("<app_context><window_title><![CDATA[main.rs]]></window_title></app_context>"),

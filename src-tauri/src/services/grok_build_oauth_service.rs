@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use tauri_plugin_keyring::KeyringExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
-use tokio::time::Instant;
 
 use crate::services::llm_provider::KEYRING_SERVICE;
 use crate::state::oauth_session::OAuthOperation;
@@ -69,18 +68,10 @@ pub struct GrokBuildOauthDeviceCodeChallenge {
     pub user_code: String,
     pub device_code: String,
     pub interval_secs: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at_ms: Option<u64>,
 }
 
 fn device_challenge_binding(challenge: &GrokBuildOauthDeviceCodeChallenge) -> String {
-    serde_json::json!([
-        challenge.device_code,
-        challenge.user_code,
-        challenge.interval_secs,
-        challenge.expires_at_ms
-    ])
-    .to_string()
+    format!("{}\0{}", challenge.device_code, challenge.user_code)
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,8 +94,6 @@ struct DeviceCodeResponse {
     verification_uri: Option<String>,
     #[serde(default)]
     verification_uri_complete: Option<String>,
-    #[serde(default)]
-    expires_in: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_interval_secs")]
     interval: u64,
 }
@@ -644,15 +633,13 @@ fn oauth_http_error(prefix: &str, status: reqwest::StatusCode, body: &str) -> St
 }
 
 fn should_invalidate_refresh(status: reqwest::StatusCode, body: &str) -> bool {
-    matches!(
-        status,
-        reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::UNAUTHORIZED
-    ) && serde_json::from_str::<OAuthErrorBody>(body).is_ok_and(|response| {
-        matches!(
-            response.error.as_deref(),
-            Some("invalid_grant" | "invalid_refresh_token")
-        )
-    })
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return false;
+    }
+    if status.is_client_error() {
+        return true;
+    }
+    body.to_ascii_lowercase().contains("invalid_grant")
 }
 
 async fn exchange_code_for_tokens(
@@ -690,15 +677,8 @@ async fn exchange_code_for_tokens(
 async fn request_device_code(
     client: &reqwest::Client,
 ) -> Result<GrokBuildOauthDeviceCodeChallenge, String> {
-    request_device_code_at(client, DEVICE_CODE_URL).await
-}
-
-async fn request_device_code_at(
-    client: &reqwest::Client,
-    endpoint: &str,
-) -> Result<GrokBuildOauthDeviceCodeChallenge, String> {
     let response = client
-        .post(endpoint)
+        .post(DEVICE_CODE_URL)
         .timeout(TOKEN_HTTP_TIMEOUT)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(form_encode(&[("client_id", CLIENT_ID), ("scope", SCOPE)])?)
@@ -720,34 +700,18 @@ async fn request_device_code_at(
         .json::<DeviceCodeResponse>()
         .await
         .map_err(|err| format!("解析 Grok Build 设备码响应失败: {err}"))?;
-    if payload.device_code.trim().is_empty() || payload.user_code.trim().is_empty() {
-        return Err("Grok Build 设备码响应无效，请重试。".to_string());
-    }
-    let verification_url = [payload.verification_uri_complete, payload.verification_uri]
-        .into_iter()
-        .flatten()
-        .filter_map(|raw| reqwest::Url::parse(&raw).ok())
-        .find(|url| {
-            url.scheme() == "https"
-                && matches!(url.host_str(), Some("accounts.x.ai" | "auth.x.ai"))
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.port().is_none()
-        })
-        .ok_or_else(|| "Grok Build 设备码响应缺少可信验证地址".to_string())?;
+    let verification_url = payload
+        .verification_uri
+        .filter(|value| !value.trim().is_empty())
+        .or(payload.verification_uri_complete.clone())
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "Grok Build 设备码响应缺少验证地址".to_string())?;
 
     Ok(GrokBuildOauthDeviceCodeChallenge {
-        verification_url: verification_url.to_string(),
+        verification_url,
         user_code: payload.user_code,
         device_code: payload.device_code,
-        interval_secs: if payload.interval == 0 {
-            5
-        } else {
-            payload.interval
-        },
-        expires_at_ms: Some(
-            now_ms().saturating_add(payload.expires_in.unwrap_or(15 * 60).saturating_mul(1000)),
-        ),
+        interval_secs: payload.interval.max(1),
     })
 }
 
@@ -755,41 +719,14 @@ async fn poll_device_code_token(
     client: &reqwest::Client,
     challenge: &GrokBuildOauthDeviceCodeChallenge,
 ) -> Result<TokenResponse, String> {
-    // xAI currently issues 30-minute challenges. Bound unexpected server values
-    // and retain the former 15-minute lifetime for challenges without expiry.
-    poll_device_code_token_at(
-        client,
-        challenge,
-        TOKEN_URL,
-        Duration::from_secs(24 * 60 * 60),
-    )
-    .await
-}
+    let max_wait = Duration::from_secs(15 * 60);
+    let mut interval = Duration::from_secs(challenge.interval_secs.clamp(1, 30));
+    let start = Instant::now();
 
-async fn poll_device_code_token_at(
-    client: &reqwest::Client,
-    challenge: &GrokBuildOauthDeviceCodeChallenge,
-    endpoint: &str,
-    max_wait: Duration,
-) -> Result<TokenResponse, String> {
-    let lifetime = challenge
-        .expires_at_ms
-        .map_or(Duration::from_secs(15 * 60), |expires| {
-            Duration::from_millis(expires.saturating_sub(now_ms()))
-        });
-    let deadline = Instant::now() + lifetime.min(max_wait);
-    let mut interval = Duration::from_secs(if challenge.interval_secs == 0 {
-        5
-    } else {
-        challenge.interval_secs
-    });
-
-    while let Some(timeout) =
-        super::oauth_device::next_poll_timeout(deadline, interval, TOKEN_HTTP_TIMEOUT).await
-    {
+    loop {
         let response = client
-            .post(endpoint)
-            .timeout(timeout)
+            .post(TOKEN_URL)
+            .timeout(TOKEN_HTTP_TIMEOUT)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(form_encode(&[
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
@@ -820,8 +757,13 @@ async fn poll_device_code_token_at(
                 return Err(oauth_http_error("Grok Build 设备码授权失败", status, &body));
             }
         }
+
+        if start.elapsed() >= max_wait {
+            return Err("Grok Build 设备码登录超时，请重新开始登录。".to_string());
+        }
+        let remaining = max_wait.saturating_sub(start.elapsed());
+        tokio::time::sleep(interval.min(remaining)).await;
     }
-    Err("Grok Build 设备码已过期，请重新开始登录。".to_string())
 }
 
 struct RefreshFailure {
@@ -1146,6 +1088,9 @@ pub async fn start_device_code_login(
         .await;
     let operation = login.token();
     let challenge = request_device_code(&state.http_client).await?;
+    if challenge.device_code.trim().is_empty() || challenge.user_code.trim().is_empty() {
+        return Err("Grok Build 设备码响应无效，请重试。".to_string());
+    }
     let published = state
         .grok_build_oauth_state()
         .publish_challenge(operation, device_challenge_binding(&challenge))?;
@@ -1159,15 +1104,6 @@ pub async fn start_device_code_login(
     Ok(challenge)
 }
 
-pub fn cancel_device_code_login(
-    state: &AppState,
-    challenge: &GrokBuildOauthDeviceCodeChallenge,
-) -> bool {
-    state
-        .grok_build_oauth_state()
-        .cancel_challenge(&device_challenge_binding(challenge))
-}
-
 pub async fn complete_device_code_login(
     app_handle: &tauri::AppHandle,
     state: &AppState,
@@ -1177,14 +1113,12 @@ pub async fn complete_device_code_login(
         return Err("Grok Build 设备码已失效，请重新开始登录。".to_string());
     }
     let binding = device_challenge_binding(&challenge);
-    let mut login = state
+    let login = state
         .grok_build_oauth_state()
         .claim_challenge(&binding)
         .ok_or_else(|| "Grok Build 设备码已失效，请重新开始登录。".to_string())?;
     let operation = login.token();
-    let token_response = login
-        .until_cancelled(poll_device_code_token(&state.http_client, &challenge))
-        .await?;
+    let token_response = poll_device_code_token(&state.http_client, &challenge).await?;
     let session = session_from_token_response(token_response, None)?;
     let result = persist_login_session(app_handle, state, operation, session);
     drop(login);
@@ -1340,39 +1274,18 @@ mod storage_tests {
     }
 
     #[test]
-    fn device_protocol_binding_checks_issued_codes_and_timing() {
-        let wire = serde_json::json!({
-            "verificationUrl": "https://example.invalid",
-            "userCode": "USER-CODE",
-            "deviceCode": "device-fixture",
-            "intervalSecs": 5
-        });
-        let binding = |wire| {
-            let challenge: GrokBuildOauthDeviceCodeChallenge =
-                serde_json::from_value(wire).unwrap();
-            device_challenge_binding(&challenge)
+    fn device_challenge_binding_uses_server_device_id_and_user_code() {
+        let challenge = GrokBuildOauthDeviceCodeChallenge {
+            verification_url: "https://example.invalid".to_string(),
+            user_code: "USER-CODE".to_string(),
+            device_code: "device-code".to_string(),
+            interval_secs: 5,
         };
-        let mut timed = wire.clone();
-        timed["expiresAtMs"] = serde_json::json!(12345);
-        let original_deadline = binding(timed.clone());
-        timed["expiresAtMs"] = serde_json::json!(23456);
-        assert_ne!(
-            original_deadline,
-            binding(timed),
-            "extended deadline accepted"
+
+        assert_eq!(
+            device_challenge_binding(&challenge),
+            "device-code\0USER-CODE"
         );
-        let issued = binding(wire.clone());
-        assert_eq!(issued, binding(wire.clone()));
-        for (field, changed) in [
-            ("userCode", serde_json::json!("other-user")),
-            ("deviceCode", serde_json::json!("other-device")),
-            ("intervalSecs", serde_json::json!(1)),
-            ("expiresAtMs", serde_json::json!(12345)),
-        ] {
-            let mut altered = wire.clone();
-            altered[field] = changed;
-            assert_ne!(issued, binding(altered), "changed {field} accepted");
-        }
     }
 
     #[test]
@@ -1402,11 +1315,3 @@ mod storage_tests {
         std::fs::remove_dir_all(root).expect("temporary metadata cleanup");
     }
 }
-
-#[cfg(test)]
-#[path = "grok_refresh_response_tests.rs"]
-mod grok_refresh_response_tests;
-
-#[cfg(test)]
-#[path = "grok_device_protocol_tests.rs"]
-mod grok_device_protocol_tests;
