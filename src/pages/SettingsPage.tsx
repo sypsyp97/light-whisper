@@ -47,6 +47,8 @@ import {
   startOpenaiCodexOauthDeviceCode,
   completeGrokBuildOauthDeviceCode,
   completeOpenaiCodexOauthDeviceCode,
+  cancelGrokBuildOauthDeviceCode,
+  cancelOpenaiCodexOauthDeviceCode,
   logoutGrokBuildOauth,
   logoutOpenaiCodexOauth,
   copyToClipboard,
@@ -414,6 +416,7 @@ export default function SettingsPage({
   const [chatgptAccountAction, setChatgptAccountAction] = useState<{ pickerId: string; clientId: string } | null>(null);
   const [openaiCodexOauthDeviceCode, setOpenaiCodexOauthDeviceCode] = useState<OpenaiCodexOauthDeviceCodeChallenge | null>(null);
   const [grokBuildOauthStatus, setGrokBuildOauthStatus] = useState<GrokBuildOauthStatus>({ loggedIn: false });
+  const [loginRevision, setLoginRevision] = useState({ openai: 0, xai: 0 });
   const [grokBuildOauthLoading, setGrokBuildOauthLoading] = useState(false);
   const [grokBuildOauthDeviceCode, setGrokBuildOauthDeviceCode] = useState<GrokBuildOauthDeviceCodeChallenge | null>(null);
 
@@ -515,6 +518,7 @@ export default function SettingsPage({
     grokOauthReady: grokBuildOauthStatus.loggedIn,
   });
   const oauthModelIdentity = [
+    loginRevision.openai,
     openaiCodexOauthStatus.loggedIn ? "connected" : "disconnected",
     openaiCodexOauthStatus.accountId ?? "",
     openaiCodexOauthStatus.clientId ?? "",
@@ -522,6 +526,7 @@ export default function SettingsPage({
     openaiCodexOauthStatus.email ?? "",
   ].join(":");
   const grokOauthModelIdentity = [
+    loginRevision.xai,
     grokBuildOauthStatus.loggedIn ? "connected" : "disconnected",
     grokBuildOauthStatus.accountId ?? "",
     grokBuildOauthStatus.email ?? "",
@@ -1097,9 +1102,7 @@ export default function SettingsPage({
     assistantModelsError,
     assistantModelsLoading,
     invalidateModels,
-    refreshAiModels,
     refreshAiModelsNow,
-    refreshAssistantModels,
     refreshAssistantModelsNow,
   } = useModelDiscovery({
     polishModelsContext,
@@ -1149,30 +1152,18 @@ export default function SettingsPage({
     if (refreshedStatus.loggedIn) {
       setOpenaiCodexOauthStatus(refreshedStatus);
     }
-    if (llmProvider === "openai" && loginStatus.planUsageEnabled !== false) {
-      void refreshAiModels(true);
-    }
-    if (effectiveAssistantProvider === "openai" && loginStatus.planUsageEnabled !== false) {
-      void refreshAssistantModels(true);
-    }
-    setOpenaiCodexOauthDeviceCode(null);
+    setLoginRevision((revision) => ({ ...revision, openai: revision.openai + 1 }));
     toast.success(t("toast.codexOauthLoginSuccess"));
-  }, [effectiveAssistantProvider, llmProvider, refreshAiModels, refreshAssistantModels, refreshOpenaiCodexOauthStatus, t]);
+  }, [refreshOpenaiCodexOauthStatus, t]);
   const finalizeGrokBuildOauthLogin = useCallback(async (loginStatus: GrokBuildOauthStatus) => {
     setGrokBuildOauthStatus(loginStatus);
     const refreshedStatus = await refreshGrokBuildOauthStatus();
     if (refreshedStatus.loggedIn) {
       setGrokBuildOauthStatus(refreshedStatus);
     }
-    if (llmProvider === "xai") {
-      void refreshAiModels(true);
-    }
-    if (effectiveAssistantProvider === "xai") {
-      void refreshAssistantModels(true);
-    }
-    setGrokBuildOauthDeviceCode(null);
+    setLoginRevision((revision) => ({ ...revision, xai: revision.xai + 1 }));
     toast.success(t("toast.grokBuildOauthLoginSuccess"));
-  }, [effectiveAssistantProvider, llmProvider, refreshAiModels, refreshAssistantModels, refreshGrokBuildOauthStatus, t]);
+  }, [refreshGrokBuildOauthStatus, t]);
   const handleGrokBuildOauthLogin = useCallback(async () => {
     setGrokBuildOauthLoading(true);
     try {
@@ -1189,25 +1180,17 @@ export default function SettingsPage({
     try {
       const challenge = await startGrokBuildOauthDeviceCode();
       setGrokBuildOauthDeviceCode(challenge);
-      toast.success(t("settings.grokBuildOauthDeviceCodeReady"));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("toast.grokBuildOauthLoginFailed"));
-    } finally {
-      setGrokBuildOauthLoading(false);
-    }
-  }, [t]);
-  const handleGrokBuildOauthDeviceCodeComplete = useCallback(async () => {
-    if (!grokBuildOauthDeviceCode) return;
-    setGrokBuildOauthLoading(true);
-    try {
-      const loginStatus = await completeGrokBuildOauthDeviceCode(grokBuildOauthDeviceCode);
+      const loginStatus = await completeGrokBuildOauthDeviceCode(challenge);
       await finalizeGrokBuildOauthLogin(loginStatus);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("toast.grokBuildOauthLoginFailed"));
+      if (!(err instanceof Error && err.message === "DEVICE_AUTH_CANCELLED")) {
+        toast.error(err instanceof Error ? err.message : t("toast.grokBuildOauthLoginFailed"));
+      }
     } finally {
+      setGrokBuildOauthDeviceCode(null);
       setGrokBuildOauthLoading(false);
     }
-  }, [finalizeGrokBuildOauthLogin, grokBuildOauthDeviceCode, t]);
+  }, [finalizeGrokBuildOauthLogin, t]);
   const handleGrokBuildOauthLogout = useCallback(async () => {
     setGrokBuildOauthLoading(true);
     try {
@@ -1272,25 +1255,17 @@ export default function SettingsPage({
     try {
       const challenge = await startOpenaiCodexOauthDeviceCode();
       setOpenaiCodexOauthDeviceCode(challenge);
-      toast.success(t("settings.codexOauthDeviceCodeReady"));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("toast.codexOauthLoginFailed"));
-    } finally {
-      setOpenaiCodexOauthLoading(false);
-    }
-  }, [t]);
-  const handleOpenaiCodexOauthDeviceCodeComplete = useCallback(async () => {
-    if (!openaiCodexOauthDeviceCode) return;
-    setOpenaiCodexOauthLoading(true);
-    try {
-      const loginStatus = await completeOpenaiCodexOauthDeviceCode(openaiCodexOauthDeviceCode);
+      const loginStatus = await completeOpenaiCodexOauthDeviceCode(challenge);
       await finalizeOpenaiCodexOauthLogin(loginStatus);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("toast.codexOauthLoginFailed"));
+      if (!(err instanceof Error && err.message === "DEVICE_AUTH_CANCELLED")) {
+        toast.error(err instanceof Error ? err.message : t("toast.codexOauthLoginFailed"));
+      }
     } finally {
+      setOpenaiCodexOauthDeviceCode(null);
       setOpenaiCodexOauthLoading(false);
     }
-  }, [finalizeOpenaiCodexOauthLogin, openaiCodexOauthDeviceCode, t]);
+  }, [finalizeOpenaiCodexOauthLogin, t]);
   const handleOpenaiCodexOauthLogout = useCallback(async () => {
     setOpenaiCodexOauthLoading(true);
     try {
@@ -1544,14 +1519,12 @@ export default function SettingsPage({
               </button>
               <button
                 type="button"
-                className="test-btn"
-                onClick={() => { void handleOpenaiCodexOauthDeviceCodeComplete(); }}
-                disabled={openaiCodexOauthLoading}
-                style={{ opacity: openaiCodexOauthLoading ? 0.7 : 1 }}
+                className="btn-ghost btn-ghost-sm"
+                onClick={() => {
+                  void cancelOpenaiCodexOauthDeviceCode(openaiCodexOauthDeviceCode).catch((err: Error) => toast.error(err.message));
+                }}
               >
-                {openaiCodexOauthLoading
-                  ? t("settings.codexOauthWorking")
-                  : t("settings.codexOauthDeviceCodeContinue")}
+                {t("common.cancel")}
               </button>
             </div>
           </div>
@@ -1588,7 +1561,7 @@ export default function SettingsPage({
         ) : null}
       </div>
     );
-  }, [chatgptAccountAction, chatgptLoginClientId, effectiveAssistantProvider, effectiveOpenaiAuthMode, handleOpenaiCodexOauthDeviceCodeComplete, handleOpenaiCodexOauthDeviceCodeStart, handleOpenaiCodexOauthLogin, handleOpenaiCodexOauthLogout, handleOpenaiFastModeToggle, handleRemoveChatgptAccount, llmProvider, openaiCodexOauthDeviceCode, openaiCodexOauthLoading, openaiCodexOauthStatus, openaiFastMode, picker, t]);
+  }, [chatgptAccountAction, chatgptLoginClientId, effectiveAssistantProvider, effectiveOpenaiAuthMode, handleOpenaiCodexOauthDeviceCodeStart, handleOpenaiCodexOauthLogin, handleOpenaiCodexOauthLogout, handleOpenaiFastModeToggle, handleRemoveChatgptAccount, llmProvider, openaiCodexOauthDeviceCode, openaiCodexOauthLoading, openaiCodexOauthStatus, openaiFastMode, picker, t]);
 
   const renderXaiAuthModeToggle = useCallback(() => (
     <div className="settings-column" style={{ gap: 6 }}>
@@ -1654,7 +1627,7 @@ export default function SettingsPage({
           <button
             type="button"
             className="test-btn"
-            onClick={() => { void handleGrokBuildOauthLogin(); }}
+            onClick={() => { void handleGrokBuildOauthDeviceCodeStart(); }}
             disabled={grokBuildOauthLoading}
             style={{ opacity: grokBuildOauthLoading ? 0.7 : 1 }}
           >
@@ -1664,17 +1637,15 @@ export default function SettingsPage({
                 ? t("settings.grokBuildOauthReauth")
                 : t("settings.grokBuildOauthLogin")}
           </button>
-          {!loggedIn ? (
-            <button
-              type="button"
-              className="btn-ghost btn-ghost-sm"
-              onClick={() => { void handleGrokBuildOauthDeviceCodeStart(); }}
-              disabled={grokBuildOauthLoading}
-              style={{ opacity: grokBuildOauthLoading ? 0.7 : 1 }}
-            >
-              {t("settings.grokBuildOauthDeviceCodeLogin")}
-            </button>
-          ) : null}
+          <button
+            type="button"
+            className="btn-ghost btn-ghost-sm"
+            onClick={() => { void handleGrokBuildOauthLogin(); }}
+            disabled={grokBuildOauthLoading}
+            style={{ opacity: grokBuildOauthLoading ? 0.7 : 1 }}
+          >
+            {t("settings.grokBuildOauthBrowserLogin")}
+          </button>
           {loggedIn ? (
             <button
               type="button"
@@ -1687,7 +1658,7 @@ export default function SettingsPage({
             </button>
           ) : null}
         </div>
-        {grokBuildOauthDeviceCode && !loggedIn ? (
+        {grokBuildOauthDeviceCode ? (
           <div className="settings-column" style={{ gap: 6 }}>
             <p className="settings-hint" style={{ margin: 0 }}>
               {t("settings.grokBuildOauthDeviceCodeReady")}
@@ -1708,21 +1679,19 @@ export default function SettingsPage({
               </button>
               <button
                 type="button"
-                className="test-btn"
-                onClick={() => { void handleGrokBuildOauthDeviceCodeComplete(); }}
-                disabled={grokBuildOauthLoading}
-                style={{ opacity: grokBuildOauthLoading ? 0.7 : 1 }}
+                className="btn-ghost btn-ghost-sm"
+                onClick={() => {
+                  void cancelGrokBuildOauthDeviceCode(grokBuildOauthDeviceCode).catch((err: Error) => toast.error(err.message));
+                }}
               >
-                {grokBuildOauthLoading
-                  ? t("settings.grokBuildOauthWorking")
-                  : t("settings.grokBuildOauthDeviceCodeContinue")}
+                {t("common.cancel")}
               </button>
             </div>
           </div>
         ) : null}
       </div>
     );
-  }, [effectiveAssistantProvider, grokBuildOauthDeviceCode, grokBuildOauthLoading, grokBuildOauthStatus, handleGrokBuildOauthDeviceCodeComplete, handleGrokBuildOauthDeviceCodeStart, handleGrokBuildOauthLogin, handleGrokBuildOauthLogout, llmProvider, t]);
+  }, [effectiveAssistantProvider, grokBuildOauthDeviceCode, grokBuildOauthLoading, grokBuildOauthStatus, handleGrokBuildOauthDeviceCodeStart, handleGrokBuildOauthLogin, handleGrokBuildOauthLogout, llmProvider, t]);
   const allProviderOptions = useMemo(() => {
     const presets = llmProviderOptions.map((opt) => ({ key: opt.key, label: opt.label, desc: t(opt.descKey), baseUrl: opt.baseUrl, isCustom: false as const }));
     const customs = customProviders.map((cp) => ({

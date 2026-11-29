@@ -196,6 +196,7 @@ fn grok_build_status_and_device_code_challenge_use_camel_case_wire_shape() {
         user_code: "ABCD-1234".to_string(),
         device_code: "device-code".to_string(),
         interval_secs: 5,
+        expires_at_ms: None,
     };
     let challenge_json = serde_json::to_value(&challenge).expect("serialize challenge");
     assert_eq!(

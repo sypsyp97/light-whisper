@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use tauri_plugin_keyring::KeyringExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
+use tokio::time::Instant;
 
 use crate::services::grok_build_oauth_service;
 use crate::services::llm_provider::KEYRING_SERVICE;
@@ -76,7 +77,12 @@ pub struct OpenaiCodexOauthDeviceCodeChallenge {
 }
 
 fn device_challenge_binding(challenge: &OpenaiCodexOauthDeviceCodeChallenge) -> String {
-    format!("{}\0{}", challenge.device_auth_id, challenge.user_code)
+    serde_json::json!([
+        challenge.device_auth_id,
+        challenge.user_code,
+        challenge.interval_secs
+    ])
+    .to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -859,16 +865,28 @@ async fn request_device_code(
 async fn poll_device_code_authorization(
     client: &reqwest::Client,
     challenge: &OpenaiCodexOauthDeviceCodeChallenge,
+    endpoint: &str,
 ) -> Result<DeviceCodeAuthorizationResponse, String> {
-    let url = format!("{ISSUER}/api/accounts/deviceauth/token");
-    let max_wait = Duration::from_secs(15 * 60);
-    let interval = Duration::from_secs(challenge.interval_secs.clamp(1, 30));
-    let start = Instant::now();
+    poll_device_code_authorization_at(client, challenge, endpoint, Duration::from_secs(15 * 60))
+        .await
+}
 
-    loop {
+async fn poll_device_code_authorization_at(
+    client: &reqwest::Client,
+    challenge: &OpenaiCodexOauthDeviceCodeChallenge,
+    endpoint: &str,
+    max_wait: Duration,
+) -> Result<DeviceCodeAuthorizationResponse, String> {
+    let mut interval = Duration::from_secs(challenge.interval_secs.max(1));
+    let deadline = Instant::now() + max_wait;
+    let mut delay = Duration::ZERO;
+
+    while let Some(timeout) =
+        super::oauth_device::next_poll_timeout(deadline, delay, TOKEN_HTTP_TIMEOUT).await
+    {
         let response = client
-            .post(&url)
-            .timeout(TOKEN_HTTP_TIMEOUT)
+            .post(endpoint)
+            .timeout(timeout)
             .json(&DeviceCodePollRequest {
                 device_auth_id: challenge.device_auth_id.clone(),
                 user_code: challenge.user_code.clone(),
@@ -891,18 +909,35 @@ async fn poll_device_code_authorization(
             return Ok(payload);
         }
 
-        if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::NOT_FOUND {
-            if start.elapsed() >= max_wait {
-                return Err("OpenAI Codex 设备码登录超时，请重新开始登录。".to_string());
+        let body = response
+            .json::<serde_json::Value>()
+            .await
+            .unwrap_or_default();
+        let code = body["error"]
+            .as_str()
+            .or_else(|| body["error"]["code"].as_str());
+        match code {
+            Some("deviceauth_authorization_pending" | "authorization_pending") => {}
+            Some("slow_down") => {
+                interval = interval.saturating_add(Duration::from_secs(5));
             }
-            let remaining = max_wait.saturating_sub(start.elapsed());
-            tokio::time::sleep(interval.min(remaining)).await;
-            continue;
+            None if matches!(
+                status,
+                reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
+            ) => {}
+            Some("access_denied" | "authorization_denied") => {
+                return Err("Codex 设备码授权已被拒绝。".into())
+            }
+            Some("expired_token") => return Err("Codex 设备码已过期，请重新登录。".into()),
+            _ => {
+                return Err(format!(
+                    "OpenAI Codex 设备码授权失败 ({status})，请重新登录。"
+                ))
+            }
         }
-
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!("OpenAI Codex 设备码授权失败 {status}: {body}"));
+        delay = interval;
     }
+    Err("OpenAI Codex 设备码登录超时，请重新开始登录。".into())
 }
 
 async fn refresh_tokens(
@@ -1306,6 +1341,15 @@ pub async fn start_device_code_login(
     Ok(challenge)
 }
 
+pub fn cancel_device_code_login(
+    state: &AppState,
+    challenge: &OpenaiCodexOauthDeviceCodeChallenge,
+) -> bool {
+    state
+        .openai_codex_oauth_state()
+        .cancel_challenge(&device_challenge_binding(challenge))
+}
+
 pub async fn complete_device_code_login(
     app_handle: &tauri::AppHandle,
     state: &AppState,
@@ -1315,21 +1359,27 @@ pub async fn complete_device_code_login(
         return Err("OpenAI Codex 设备码已失效，请重新开始登录。".to_string());
     }
     let binding = device_challenge_binding(&challenge);
-    let login = state
+    let mut login = state
         .openai_codex_oauth_state()
         .claim_challenge(&binding)
         .ok_or_else(|| "OpenAI Codex 设备码已失效，请重新开始登录。".to_string())?;
     let operation = login.token();
-    let authorization = poll_device_code_authorization(&state.http_client, &challenge).await?;
-    let redirect_uri = format!("{ISSUER}/deviceauth/callback");
-    let token_response = exchange_code_for_tokens(
-        &state.http_client,
-        &authorization.authorization_code,
-        &redirect_uri,
-        &authorization.code_verifier,
-    )
-    .await?;
-    let session = session_from_token_response(token_response).await?;
+    let session = login
+        .until_cancelled(async {
+            let endpoint = format!("{ISSUER}/api/accounts/deviceauth/token");
+            let authorization =
+                poll_device_code_authorization(&state.http_client, &challenge, &endpoint).await?;
+            let redirect_uri = format!("{ISSUER}/deviceauth/callback");
+            let tokens = exchange_code_for_tokens(
+                &state.http_client,
+                &authorization.authorization_code,
+                &redirect_uri,
+                &authorization.code_verifier,
+            )
+            .await?;
+            session_from_token_response(tokens).await
+        })
+        .await?;
     let result = persist_login_session(app_handle, state, operation, session);
     drop(login);
     result
@@ -1682,18 +1732,29 @@ mod tests {
     }
 
     #[test]
-    fn device_challenge_binding_uses_server_device_id_and_user_code() {
-        let challenge = OpenaiCodexOauthDeviceCodeChallenge {
-            verification_url: "https://example.invalid".to_string(),
-            user_code: "USER-CODE".to_string(),
-            device_auth_id: "device-auth".to_string(),
-            interval_secs: 5,
+    fn device_protocol_binding_checks_issued_codes_and_timing() {
+        let wire = serde_json::json!({
+            "verificationUrl": "https://example.invalid",
+            "userCode": "USER-CODE",
+            "deviceAuthId": "device-fixture",
+            "intervalSecs": 5
+        });
+        let binding = |wire| {
+            let challenge: OpenaiCodexOauthDeviceCodeChallenge =
+                serde_json::from_value(wire).unwrap();
+            device_challenge_binding(&challenge)
         };
-
-        assert_eq!(
-            device_challenge_binding(&challenge),
-            "device-auth\0USER-CODE"
-        );
+        let issued = binding(wire.clone());
+        assert_eq!(issued, binding(wire.clone()));
+        for (field, changed) in [
+            ("userCode", serde_json::json!("other-user")),
+            ("deviceAuthId", serde_json::json!("other-device")),
+            ("intervalSecs", serde_json::json!(1)),
+        ] {
+            let mut altered = wire.clone();
+            altered[field] = changed;
+            assert_ne!(issued, binding(altered), "changed {field} accepted");
+        }
     }
 
     #[test]
@@ -1737,3 +1798,7 @@ mod tests {
         std::fs::remove_dir_all(root).expect("temporary metadata cleanup");
     }
 }
+
+#[cfg(test)]
+#[path = "codex_device_protocol_tests.rs"]
+mod codex_device_protocol_tests;

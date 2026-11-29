@@ -6,6 +6,8 @@ const tauriMock = vi.hoisted(() => ({
   addCustomProvider: vi.fn(),
   addHotWord: vi.fn(),
   checkAppUpdate: vi.fn(),
+  cancelGrokBuildOauthDeviceCode: vi.fn(),
+  cancelOpenaiCodexOauthDeviceCode: vi.fn(),
   completeGrokBuildOauthDeviceCode: vi.fn(),
   completeOpenaiCodexOauthDeviceCode: vi.fn(),
   copyToClipboard: vi.fn(),
@@ -162,6 +164,7 @@ const labels: Record<string, string> = {
 function translate(key: string) {
   return labels[key] ?? key;
 }
+let currentTranslate = translate;
 
 vi.mock("@/i18n", () => ({
   default: {
@@ -174,7 +177,7 @@ vi.mock("react-i18next", () => ({
   initReactI18next: { init: vi.fn(), type: "3rdParty" },
   useTranslation: () => ({
     i18n: { changeLanguage: vi.fn(), language: "en" },
-    t: translate,
+    t: currentTranslate,
   }),
 }));
 
@@ -419,6 +422,182 @@ describe("SettingsPage model connection buttons", () => {
   });
 });
 
+describe("SettingsPage automatic device authorization", () => {
+  it.each(["xai", "openai"] as const)("preserves the selected catalog when %s reauthentication completes after a provider switch", async (provider) => {
+    const grok = provider === "xai";
+    const status = { loggedIn: true, accountId: "same-account", planUsageEnabled: true };
+    (grok ? tauriMock.getGrokBuildOauthStatus : tauriMock.getOpenaiCodexOauthStatus).mockResolvedValue(status);
+    tauriMock.getAiPolishApiKey.mockResolvedValue("test-key");
+    tauriMock.listAiModels.mockImplementation(async (key: string) => ({
+      models: [{ id: key + "-catalog-entry" }], sourceUrl: "https://example.invalid/" + key,
+    }));
+    tauriMock.startGrokBuildOauthDeviceCode.mockResolvedValue({ verificationUrl: "https://example.invalid/verify", userCode: "ABCD", deviceCode: "device", intervalSecs: 5 });
+    const pending = deferred<typeof status>();
+    const complete = grok ? tauriMock.completeGrokBuildOauthDeviceCode : tauriMock.loginOpenaiCodexOauth;
+    complete.mockResolvedValueOnce(status).mockResolvedValueOnce(status).mockReturnValueOnce(pending.promise);
+    await renderSettings({ ...baseProfile, llm_provider: { ...baseProfile.llm_provider,
+      active: provider, xai_auth_mode: "oauth", openai_auth_mode: "oauth" } });
+    const section = within(screen.getByRole("heading", { name: "settings.aiPolish" }).closest("section")!);
+    const login = () => section.getByRole("button", { name: grok ? "settings.grokBuildOauthReauth" : "settings.codexOauthReauth" });
+    await waitFor(() => expect(tauriMock.listAiModels.mock.calls.some(([key]) => key === provider)).toBe(true), { timeout: 2000 });
+    // Reauthorizing the same account must refresh a still-selected catalog.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      tauriMock.listAiModels.mockClear();
+      await act(async () => { fireEvent.click(login()); });
+      await waitFor(() => expect(tauriMock.listAiModels.mock.calls.some(([key]) => key === provider)).toBe(true), { timeout: 2000 });
+    }
+
+    await act(async () => { fireEvent.click(login()); });
+    expect(complete).toHaveBeenCalledTimes(3);
+    await chooseProvider(openProviderPicker(), "DeepSeek");
+    await waitFor(() => expect(tauriMock.listAiModels.mock.calls.some(([key]) => key === "deepseek")).toBe(true), { timeout: 2000 });
+    tauriMock.listAiModels.mockClear();
+    vi.useFakeTimers();
+    try {
+      await act(async () => { pending.resolve(status); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    } finally {
+      vi.useRealTimers();
+    }
+    fireEvent.click(section.getByRole("button", { name: "Open model list" }));
+    expect.soft(queryModelOption("deepseek-catalog-entry")).toBeInTheDocument();
+    expect.soft(queryModelOption(provider + "-catalog-entry")).not.toBeInTheDocument();
+    expect(tauriMock.listAiModels.mock.calls.map(([key]) => key)).not.toContain(provider);
+  }, 12000);
+
+  it.each(["xai", "openai"] as const)("cancels the displayed %s challenge after closing its provider tab", async (provider) => {
+    const grok = provider === "xai";
+    const start = grok ? tauriMock.startGrokBuildOauthDeviceCode : tauriMock.startOpenaiCodexOauthDeviceCode;
+    const complete = grok ? tauriMock.completeGrokBuildOauthDeviceCode : tauriMock.completeOpenaiCodexOauthDeviceCode;
+    const cancel = grok ? tauriMock.cancelGrokBuildOauthDeviceCode : tauriMock.cancelOpenaiCodexOauthDeviceCode;
+    const challenge = { verificationUrl: "https://example.invalid/verify", userCode: "ABCD", intervalSecs: 5,
+      ...(grok ? { deviceCode: "device" } : { deviceAuthId: "device" }) };
+    start.mockResolvedValue(challenge);
+    const pending = deferred<unknown>();
+    complete.mockReturnValueOnce(pending.promise);
+    cancel.mockRejectedValueOnce(new Error("cancellation unavailable")).mockResolvedValueOnce(true);
+    await renderSettings({ ...baseProfile, llm_provider: { ...baseProfile.llm_provider,
+      active: provider, xai_auth_mode: "oauth", openai_auth_mode: "oauth" } });
+    const section = within(screen.getByRole("heading", { name: "settings.aiPolish" }).closest("section")!);
+    const login = () => section.getByRole("button", { name: grok ? "settings.grokBuildOauthLogin" : "settings.codexOauthDeviceCodeLogin" });
+    await act(async () => { fireEvent.click(login()); });
+    expect(section.getByText(challenge.userCode)).toBeVisible();
+    await act(async () => { fireEvent.click(section.getByRole("button", { name: "Cancel" })); });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(challenge);
+    expect(toastMock.error).toHaveBeenCalledExactlyOnceWith("cancellation unavailable");
+    expect(section.getByText(challenge.userCode)).toBeVisible();
+    toastMock.error.mockClear();
+    await act(async () => { fireEvent.click(section.getByRole("button", { name: "Cancel" })); });
+    expect(cancel).toHaveBeenNthCalledWith(2, challenge);
+    await act(async () => { pending.reject(new Error("DEVICE_AUTH_CANCELLED")); });
+    expect(section.queryByText(challenge.userCode)).toBeNull();
+    expect(login()).toBeEnabled();
+    expect(section.getByRole("button", { name: grok ? /grokBuildOauth.*Browser/i : "settings.codexOauthLogin" })).toBeEnabled();
+    expect(tauriMock.logoutGrokBuildOauth).not.toHaveBeenCalled();
+    expect(tauriMock.logoutOpenaiCodexOauth).not.toHaveBeenCalled();
+    expect(toastMock.error).not.toHaveBeenCalled();
+  });
+
+  it.each(["xai", "openai"] as const)("reports %s login status in the language selected before sign-in", async (provider) => {
+    const grok = provider === "xai";
+    const start = grok ? tauriMock.startGrokBuildOauthDeviceCode : tauriMock.startOpenaiCodexOauthDeviceCode;
+    const complete = grok ? tauriMock.completeGrokBuildOauthDeviceCode : tauriMock.completeOpenaiCodexOauthDeviceCode;
+    const status = grok ? tauriMock.getGrokBuildOauthStatus : tauriMock.getOpenaiCodexOauthStatus;
+    start.mockResolvedValue({ verificationUrl: "https://example.invalid/verify", userCode: "ABCD", intervalSecs: 5,
+      ...(grok ? { deviceCode: "device" } : { deviceAuthId: "device" }) });
+    complete.mockResolvedValue({ loggedIn: true });
+    await renderSettings({ ...baseProfile, llm_provider: { ...baseProfile.llm_provider,
+      active: provider, xai_auth_mode: "oauth", openai_auth_mode: "oauth" } });
+    const section = within(screen.getByRole("heading", { name: "settings.aiPolish" }).closest("section")!);
+    const success = grok ? "toast.grokBuildOauthLoginSuccess" : "toast.codexOauthLoginSuccess";
+    try {
+      currentTranslate = (key) => key === success ? "授权成功" : translate(key);
+      // Opening the provider picker renders SettingsPage with the new translator.
+      openProviderPicker();
+      status.mockResolvedValue({ loggedIn: true });
+      await act(async () => { fireEvent.click(section.getByRole("button", {
+        name: grok ? "settings.grokBuildOauthLogin" : "settings.codexOauthDeviceCodeLogin",
+      })); });
+      expect(toastMock.success).toHaveBeenCalledWith("授权成功");
+      expect(section.getByRole("button", { name: grok ? "settings.grokBuildOauthLogout" : "settings.codexOauthLogout" })).toBeEnabled();
+    } finally {
+      currentTranslate = translate;
+    }
+  });
+
+  it.each(["xai", "openai"] as const)("restores %s sign-in after challenge acquisition fails", async (provider) => {
+    const grok = provider === "xai";
+    const start = grok ? tauriMock.startGrokBuildOauthDeviceCode : tauriMock.startOpenaiCodexOauthDeviceCode;
+    const complete = grok ? tauriMock.completeGrokBuildOauthDeviceCode : tauriMock.completeOpenaiCodexOauthDeviceCode;
+    start.mockRejectedValueOnce("IPC rejected");
+    await renderSettings({ ...baseProfile, llm_provider: { ...baseProfile.llm_provider,
+      active: provider, xai_auth_mode: "oauth", openai_auth_mode: "oauth" } });
+    const section = within(screen.getByRole("heading", { name: "settings.aiPolish" }).closest("section")!);
+    const login = section.getByRole("button", { name: grok ? "settings.grokBuildOauthLogin" : "settings.codexOauthDeviceCodeLogin" });
+    await act(async () => { fireEvent.click(login); });
+    expect(complete).not.toHaveBeenCalled();
+    expect(toastMock.error).toHaveBeenCalledWith(grok ? "toast.grokBuildOauthLoginFailed" : "toast.codexOauthLoginFailed");
+    expect(login).toBeEnabled();
+  });
+
+  it("opens the explicit Grok browser sign-in", async () => {
+    await renderSettings({ ...baseProfile, llm_provider: { ...baseProfile.llm_provider, active: "xai", xai_auth_mode: "oauth" } });
+    const section = within(screen.getByRole("heading", { name: "settings.aiPolish" }).closest("section")!);
+    tauriMock.loginGrokBuildOauth.mockResolvedValue({ loggedIn: true });
+    await act(async () => { fireEvent.click(section.getByRole("button", { name: /grokBuildOauth.*Browser/i })); });
+    expect(tauriMock.loginGrokBuildOauth).toHaveBeenCalledTimes(1);
+    expect(tauriMock.startGrokBuildOauthDeviceCode).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["xai", false, "grokBuildOauthLogin"],
+    ["xai", true, "grokBuildOauthReauth"],
+    ["openai", false, "codexOauthDeviceCodeLogin"],
+  ] as const)("completes %s challenges after one click (connected: %s)", async (provider, connected, label) => {
+    const grok = provider === "xai";
+    const start = grok ? tauriMock.startGrokBuildOauthDeviceCode : tauriMock.startOpenaiCodexOauthDeviceCode;
+    const complete = grok ? tauriMock.completeGrokBuildOauthDeviceCode : tauriMock.completeOpenaiCodexOauthDeviceCode;
+    const status = grok ? tauriMock.getGrokBuildOauthStatus : tauriMock.getOpenaiCodexOauthStatus;
+    status.mockResolvedValue({ loggedIn: connected });
+    const challenge = {
+      verificationUrl: "https://example.invalid/verify", userCode: "ABCD-1234", intervalSecs: 5,
+      ...(grok ? { deviceCode: "first" } : { deviceAuthId: "first" }),
+    };
+    const next = { ...challenge, userCode: "EFGH-5678", ...(grok ? { deviceCode: "second" } : { deviceAuthId: "second" }) };
+    start.mockResolvedValueOnce(challenge).mockResolvedValueOnce(next);
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    complete.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await renderSettings({ ...baseProfile, llm_provider: { ...baseProfile.llm_provider,
+      active: provider, xai_auth_mode: "oauth", openai_auth_mode: "oauth" } });
+    const section = within(screen.getByRole("heading", { name: "settings.aiPolish" }).closest("section")!);
+    const login = () => section.getByRole("button", { name: "settings." + label });
+    await act(async () => { fireEvent.click(login()); });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledExactlyOnceWith(challenge);
+    expect(section.getByText(challenge.verificationUrl)).toBeVisible();
+    expect(section.getByText(challenge.userCode)).toBeVisible();
+    expect(section.getByRole("button", { name: grok ? "settings.grokBuildOauthWorking" : "settings.codexOauthWorking" })).toBeDisabled();
+    expect(section.queryByRole("button", { name: /DeviceCodeContinue/ })).toBeNull();
+    fireEvent.click(section.getByRole("button", { name: "Copy" }));
+    expect(tauriMock.copyToClipboard).toHaveBeenCalledExactlyOnceWith(challenge.userCode);
+    expect(tauriMock.loginGrokBuildOauth).not.toHaveBeenCalled();
+    expect(tauriMock.loginOpenaiCodexOauth).not.toHaveBeenCalled();
+    await act(async () => { first.reject(new Error("authorization expired")); });
+    expect(toastMock.error).toHaveBeenCalledWith("authorization expired");
+    expect(section.queryByText(challenge.userCode)).toBeNull();
+    expect(login()).toBeEnabled();
+    await act(async () => { fireEvent.click(login()); });
+    expect(section.getByText(next.userCode)).toBeVisible();
+    expect(complete).toHaveBeenNthCalledWith(2, next);
+    status.mockResolvedValue({ loggedIn: true });
+    await act(async () => { second.resolve({ loggedIn: true }); });
+    expect(section.queryByText(next.userCode)).toBeNull();
+    expect(section.getByRole("button", { name: /OauthLogout/ })).toBeEnabled();
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("SettingsPage Grok connection identity", () => {
   const grokProfile: UserProfile = {
     ...baseProfile,
@@ -455,11 +634,12 @@ describe("SettingsPage Grok connection identity", () => {
     await act(async () => { fireEvent.click(within(section).getByRole("button", { name: "settings.testModelConnection" })); });
     expect(tauriMock.testModelConnection).toHaveBeenCalledWith(expect.objectContaining({ target: "assistant", provider: "xai", xaiAuthMode: "oauth" }));
     expect(within(section).getByRole("button", { name: "settings.modelConnectionTesting" })).toBeDisabled();
-    tauriMock.loginGrokBuildOauth.mockResolvedValue({ loggedIn: true, accountId: "grok-account-b" });
+    tauriMock.startGrokBuildOauthDeviceCode.mockResolvedValue({ verificationUrl: "https://example.invalid/verify", userCode: "ABCD", deviceCode: "device", intervalSecs: 5 });
+    tauriMock.completeGrokBuildOauthDeviceCode.mockResolvedValue({ loggedIn: true, accountId: "grok-account-b" });
     tauriMock.getGrokBuildOauthStatus.mockResolvedValue({ loggedIn: true, accountId: "grok-account-b" });
 
     await act(async () => { fireEvent.click(within(authSection).getByRole("button", { name: "settings.grokBuildOauthReauth" })); });
-    expect(tauriMock.loginGrokBuildOauth).toHaveBeenCalledTimes(1);
+    expect(tauriMock.completeGrokBuildOauthDeviceCode).toHaveBeenCalledTimes(1);
     expect(tauriMock.getGrokBuildOauthStatus).toHaveBeenCalledTimes(2);
     expect(toastMock.success).toHaveBeenCalledWith("toast.grokBuildOauthLoginSuccess");
     await act(async () => { pending.resolve({ model: "grok-assistant-test", elapsedMs: 12 }); await pending.promise; });

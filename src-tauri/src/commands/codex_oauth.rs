@@ -34,6 +34,14 @@ pub async fn start_openai_codex_oauth_device_code(
 }
 
 #[tauri::command]
+pub fn cancel_openai_codex_oauth_device_code(
+    state: tauri::State<'_, AppState>,
+    challenge: codex_oauth_service::OpenaiCodexOauthDeviceCodeChallenge,
+) -> bool {
+    codex_oauth_service::cancel_device_code_login(state.inner(), &challenge)
+}
+
+#[tauri::command]
 pub async fn complete_openai_codex_oauth_device_code(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, AppState>,

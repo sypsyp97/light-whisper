@@ -15,6 +15,7 @@ pub mod llm_client;
 pub mod llm_provider;
 pub mod model_connection;
 mod oauth_callback;
+mod oauth_device;
 pub mod profile_service;
 pub mod qwen_hotword_service;
 pub mod screen_capture_service;

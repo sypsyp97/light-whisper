@@ -62,9 +62,7 @@ const GROK_I18N_KEYS = [
   "grokBuildOauthReauth",
   "grokBuildOauthLogout",
   "grokBuildOauthWorking",
-  "grokBuildOauthDeviceCodeLogin",
   "grokBuildOauthDeviceCodeReady",
-  "grokBuildOauthDeviceCodeContinue",
   "fillApiKeyOrGrokLogin",
   "apiKeyOrGrokLoginMissing",
 ] as const;
@@ -213,13 +211,6 @@ describe("SettingsPage Grok Build dual-auth contract", () => {
     expect(settingsPage).toMatch(/p\.llm_provider\.xai_auth_mode/);
   });
 
-  it("refreshes models after Grok Build login", () => {
-    expect(settingsPage).toContain("finalizeGrokBuildOauthLogin");
-    expect(settingsPage).toMatch(
-      /finalizeGrokBuildOauthLogin[\s\S]*refreshAiModels\(true\)/,
-    );
-  });
-
   it("forwards xaiAuthMode when fetching models for the xai provider", () => {
     expect(settingsPage).toMatch(
       /listAiModels\([\s\S]*llmProvider === "xai" \? effectiveXaiAuthMode/,
@@ -232,7 +223,7 @@ describe("SettingsPage Grok Build dual-auth contract", () => {
     );
   });
 
-  it("exposes browser login, device-code login, reauth, logout, verification URL, user code, and continue", () => {
+  it("exposes reauth, logout, verification URL and user code", () => {
     const grokBlock = sliceBetween(
       settingsPage,
       "const renderGrokBuildOauthBlock",
@@ -241,13 +232,10 @@ describe("SettingsPage Grok Build dual-auth contract", () => {
     expect(grokBlock).toContain('t("settings.grokBuildOauthLogin")');
     expect(grokBlock).toContain('t("settings.grokBuildOauthReauth")');
     expect(grokBlock).toContain('t("settings.grokBuildOauthLogout")');
-    expect(grokBlock).toContain('t("settings.grokBuildOauthDeviceCodeLogin")');
-    expect(grokBlock).toContain('t("settings.grokBuildOauthDeviceCodeContinue")');
     expect(grokBlock).toContain("verificationUrl");
     expect(grokBlock).toContain("userCode");
     expect(grokBlock).toContain("handleGrokBuildOauthLogin");
     expect(grokBlock).toContain("handleGrokBuildOauthDeviceCodeStart");
-    expect(grokBlock).toContain("handleGrokBuildOauthDeviceCodeComplete");
     expect(grokBlock).toContain("handleGrokBuildOauthLogout");
   });
 

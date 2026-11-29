@@ -105,6 +105,7 @@ export interface GrokBuildOauthDeviceCodeChallenge {
   userCode: string;
   deviceCode: string;
   intervalSecs: number;
+  expiresAtMs?: number;
 }
 
 
