@@ -56,11 +56,12 @@ def allowed_partial_output(source, expected, observed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixture", type=Path, default=FIXTURE)
     parser.add_argument("--source", type=Path,
                         default=ROOT / "src-tauri/src/services/number_format.rs")
     parser.add_argument("--require-exact", action="store_true")
     args = parser.parse_args()
-    records = json.loads(FIXTURE.read_bytes())
+    records = json.loads(args.fixture.read_bytes())
     public = [("苹果十三 Pro Max", "苹果13 Pro Max"),
               ("九点二十五分", "9:25"), ("十二生肖", "十二生肖")]
     long_input = ("今天的记录会保留全部原文，稍后再核对十二生肖。" * 200
@@ -94,7 +95,7 @@ def main():
     n = len(records)
     public_ok = [value == expected for (_, expected), value in zip(public, values[n:])]
     keep = groups["keep"]
-    report = {"fixture_sha256": hashlib.sha256(FIXTURE.read_bytes()).hexdigest(),
+    report = {"fixture_sha256": hashlib.sha256(args.fixture.read_bytes()).hexdigest(),
               "source_sha256": hashlib.sha256(args.source.read_bytes()).hexdigest(),
               "groups": groups, "sentences_with_unexpected_edits": unexpected,
               "keep_false_rewrites": keep["total"] - keep["exact"],

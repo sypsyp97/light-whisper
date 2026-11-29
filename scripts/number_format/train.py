@@ -1,222 +1,327 @@
-"""Train and export the embedded Chinese ITN span classifier. Run from any directory."""
+"""Compare, calibrate and export the embedded Chinese ITN classifier offline."""
 import argparse
-from collections import Counter
-from functools import lru_cache
+from collections import Counter, defaultdict
 import hashlib
 import json
 from pathlib import Path
+import random
 import re
-import time
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 from scipy.sparse import csr_matrix
 from sklearn.linear_model import LogisticRegression
 
 from corpus import RESERVED, Row, corpus
+from features import DEST, HERE, SCALE, context, eligible, group, hashed, legacy_features, routed_features
+from scanner import scan
 
-HERE = Path(__file__).resolve().parent
-DEST = HERE.parents[1] / "src-tauri/src/services/number_format"
-CUES = [s.split() for s in (DEST / "cues.txt").read_text(encoding="utf-8").splitlines() if s]
-WINDOW = 14
-BREAKS = "，,。！？!?；;\r\n、：:《》“”\u201c\u201d"
-SCALE = 16
-
-
-def context(text, left):
-    zone = text[-WINDOW:] if left else text[:WINDOW]
-    for i, c in enumerate(reversed(zone) if left else zone):
-        if c in BREAKS:
-            if i == 0:
-                return ""
-            zone = zone[-i:] if left else zone[:i]
-            break
-    return zone.lower().strip(" \t") if zone.isascii() else "".join(
-        c.lower() if c.isascii() else c for c in zone
-    ).strip(" \t")
-
-
-def ascii_word(c):
-    return c.isascii() and c.isalnum()
-
-
-def matches(word, text, left):
-    if left:
-        return text.endswith(word) and (
-            not ascii_word(word[0]) or len(text) == len(word) or not ascii_word(text[-len(word)-1])
-        )
-    return text.startswith(word) and (
-        not ascii_word(word[-1]) or len(text) == len(word) or not ascii_word(text[len(word)])
-    )
-
-
-def hashed(kind, slot, value):
-    h = (2166136261 ^ (kind * 128 + slot)) * 16777619 & 0xffffffff
-    for c in value:
-        h = (h ^ ord(c)) * 16777619 & 0xffffffff
-    return h ^ (h >> 16)
-
-
-def group(clock, span):
-    if not clock:
-        return 0
-    minute = span.split("点", 1)[1][:-1]
-    # Bare single digits can denote tenths of a score or measured quantity.
-    return 2 if len(minute) > 1 or minute == "十" else 1
-
-
-@lru_cache(maxsize=32768)
-def features(group_id, left, right):
-    clock = group_id != 0
-    result = []
-    def add(slot, value=""):
-        result.append(hashed(clock, slot, value))
-
-    add(0)
-    for side, zone in enumerate((left[::-1], right)):
-        for size in range(1, min(4, len(zone)) + 1):
-            add(1 + side, zone[:size])
-        # Unpositioned nearby bigrams learn lexical evidence such as 扣分.
-        for i in range(min(len(zone) - 1, 7)):
-            add(3 + side, zone[i:i+2])
-        if not zone:
-            add(5 + side)
-        elif ascii_word(zone[0]):
-            add(7 + side)
-    if clock:
-        score = any(word in left for word in CUES[4])
-        unit = any(right.startswith(word) for word in CUES[5])
-        timing = any(word in left or word in right for word in CUES[6])
-        mask = int(score) | int(unit) << 1 | int(timing) << 2
-    else:
-        brand = any(matches(w, left, True) for words in CUES[:2] for w in words)
-        edition = any(matches(w, right, False) for words in CUES[2:4] for w in words)
-        quantity = any(right.startswith(word) for word in CUES[7])
-        mask = int(brand) | int(edition) << 1 | int(quantity) << 2
-    # Each strong evidence category and its combination get learned coefficients.
-    for i in range(3):
-        if mask & (1 << i):
-            add(9 + i)
-    add(12 + mask)
-    if clock:
-        add(20 + group_id)
-    return result
-
-
-def matrix(rows, width):
-    indices, indptr = [], [0]
-    for row in rows:
-        ids = features(group(row.clock, row.span), context(row.left, True), context(row.right, False))
-        indices.extend(sorted({h % width for h in ids}))
-        indptr.append(len(indices))
-    return csr_matrix((np.ones(len(indices)), indices, indptr), shape=(len(rows), width))
+WIDTHS = (2048, 4096, 6144, 8192)
+RESIDUAL_SCALE = .375
+TEMPLATE_BUDGET = 28000
 
 
 def norm(text):
     return re.sub(r"\s+", "", text).lower()
 
 
-def frame(row):
-    return (row.clock, norm(row.left), norm(row.right))
+def observations(row):
+    return group(row.clock, row.span), context(row.left, True), context(row.right, False)
 
 
-def supplement():
-    path = HERE / "extra_training.jsonl"
+def supplement(path, source):
     rows = []
     for line in path.read_text(encoding="utf-8-sig").splitlines():
         obj = json.loads(line)
         left, span, right = (obj[k] for k in ("left", "span", "right"))
         label = obj["label"]
-        if label not in {"model", "clock", "keep"}:
-            raise ValueError(label)
         clock = "点" in span and span.endswith("分")
-        if clock and label == "model" or not clock and label == "clock":
+        if label not in {"model", "clock", "keep"} or (
+            label in {"model", "clock"} and clock != (label == "clock")
+        ):
             raise ValueError(obj)
-        if any(s in norm(left + span + right) for s in RESERVED):
-            raise ValueError("Reserved example in training supplement")
-        rows.append(Row("supplement", clock, label != "keep", left, span, right))
+        family = f"dsh:{source}:{obj.get('batch', 'original')}:{label}"
+        rows.append(Row(family, clock, label != "keep", left, span, right))
     return rows
 
 
-def fit(rows, dev, width):
-    start = time.perf_counter()
-    model = LogisticRegression(fit_intercept=False, solver="liblinear", C=1, random_state=6279)
-    model.fit(matrix(rows, width), [r.positive for r in rows])
-    weights = np.clip(np.rint(model.coef_[0] * SCALE), -127, 127).astype(np.int8)
-    scores = np.asarray(matrix(dev, width) @ weights, dtype=int)
-    groups = np.array([group(r.clock, r.span) for r in dev])
-    labels = np.array([r.positive for r in dev])
-    # Set the three cutoffs on their own negative examples. A high-scoring
-    # decimal ambiguity should not suppress clearly voiced MM in another group.
-    cutoffs = [max(1, int(scores[(groups == g) & ~labels].max()) + 1) for g in range(3)]
-    pred = scores >= np.array(cutoffs)[groups]
-    parts = []
-    for kind in (False, True):
-        pos = np.array([r.clock == kind and r.positive for r in dev])
-        neg = np.array([r.clock == kind and not r.positive for r in dev])
-        parts.append(dict(tp=int(np.sum(pos & pred)), fn=int(np.sum(pos & ~pred)),
-                          fp=int(np.sum(neg & pred)), tn=int(np.sum(neg & ~pred))))
-    return weights, cutoffs, parts, round(time.perf_counter() - start, 3)
+def keys(row):
+    return norm(row.text), (row.clock, norm(row.left), norm(row.right)), observations(row)
+
+
+def disjoint(rows, previous):
+    kept, texts, frames, windows = [], set(), set(), set()
+    removed = Counter()
+    annotations = {}
+    for row in rows:
+        text, frame, window = keys(row)
+        annotation = (row.clock, row.positive, norm(row.left), norm(row.span), norm(row.right))
+        if text in annotations and annotations[text] != annotation:
+            raise ValueError(f"Conflicting normalized utterance in one split: {row.text}")
+        annotations[text] = annotation
+        if any(s in text for s in RESERVED):
+            removed["reserved"] += 1
+        elif text in texts or text in previous[0]:
+            removed["text"] += 1
+        elif frame in previous[1] or window in previous[2]:
+            removed["cross_split_context"] += 1
+        else:
+            kept.append(row)
+            texts.add(text)
+            frames.add(frame)
+            windows.add(window)
+    return kept, (texts, frames, windows), dict(removed)
+
+
+def stratified(rows):
+    strata = defaultdict(list)
+    for row in rows:
+        strata[(row.family, row.positive, group(row.clock, row.span))].append(row)
+    # Interleave shuffled strata at their empirical frequencies, independent of
+    # JSONL batch order. Every prefix is nested and approximately proportional.
+    order = []
+    for key, bucket in sorted(strata.items()):
+        random.Random(repr(key) + ":78299").shuffle(bucket)
+        order.extend(((i + .5) / len(bucket), key, i, row) for i, row in enumerate(bucket))
+    return [entry[-1] for entry in sorted(order, key=lambda entry: entry[:3])]
+
+
+def splits(partial=False, *, rating_tables=False):
+    def load_external(split):
+        filename = HERE / f"extra_{split}_v2.jsonl"
+        if partial and not filename.exists():
+            return []
+        return supplement(filename, split)
+
+    # Preserve the validation population when changing fit size or architecture.
+    empty = (set(), set(), set())
+    val, vk, vd = disjoint(load_external("dev") + supplement(HERE / "extra_safety_dev.jsonl", "safety_dev")
+                           + corpus("dev", 6400, rating_tables=rating_tables), empty)
+    cal, ck, cd = disjoint(load_external("calibration") + supplement(HERE / "extra_safety_calibration.jsonl", "safety_cal")
+                           + corpus("cal", 5600, rating_tables=rating_tables), vk)
+    held = tuple(a | b for a, b in zip(vk, ck))
+    ds = supplement(HERE / "extra_training.jsonl", "v1") + load_external("training")
+    ds, dk, dd = disjoint(ds, held)
+    templates, _, td = disjoint(corpus("train", 37000, rating_tables=rating_tables), tuple(a | b for a, b in zip(held, dk)))
+    train = stratified(templates[:TEMPLATE_BUDGET] + ds)
+    repeated = stratified(templates[:len(train)])
+    tk = tuple(set(entries) for entries in zip(*(keys(r) for r in train)))
+    leakage = {
+        tag: [len(a & b) for a, b in zip(first, second)]
+        for tag, first, second in (("train_cal", tk, ck), ("train_val", tk, vk), ("cal_val", ck, vk))
+    }
+    if any(n for counts in leakage.values() for n in counts):
+        raise ValueError(f"Shared inputs across splits: {leakage}")
+    return train, cal, val, repeated, dict(
+        removed=dict(validation=vd, calibration=cd, train_dsh=dd, generated=td),
+        leakage=leakage, unique_keys=dict(train=list(map(len, tk)), cal=list(map(len, ck)), val=list(map(len, vk))),
+    )
+
+
+def matrix(rows, width, arch):
+    indices, indptr = [], [0]
+    for r in rows:
+        g, left, right = observations(r)
+        if arch == "v1":
+            active = {h % width for h in legacy_features(g, left, right)}
+        else:
+            semantic, lexical = routed_features(g, left, right)
+            if arch == "routed":
+                half = (width - 256) // 2
+                head = int(r.clock) * half
+                buckets = half - 128
+                active = {head + i for i in semantic}
+                active.update(head + 128 + h % buckets for h in lexical)
+                active.update(2 * half + int(r.clock) * 128 + i for i in semantic)
+            elif arch == "pooled":
+                # Feature-matched ablation. Both tasks compete for the same
+                # slots, without collision-free semantic fields or disjoint heads.
+                kind = int(r.clock)
+                active = {hashed(kind, 70, chr(i)) % width for i in semantic}
+                active.update(hashed(kind, 71, "") ^ h for h in lexical)
+                active = {i % width for i in active}
+            else:
+                raise ValueError(arch)
+        indices.extend(sorted(active))
+        indptr.append(len(indices))
+    return csr_matrix((np.ones(len(indices)), indices, indptr), shape=(len(rows), width))
+
+
+def labels(rows):
+    return np.array([r.positive for r in rows])
+
+
+def source(row):
+    return "dsh" if row.family.startswith("dsh:") else "template"
+
+
+def fit(x, rows, width, arch):
+    scale = np.ones(width)
+    if arch == "routed":
+        # Stronger shrinkage on sparse lexical evidence. Fold it into exported
+        # coefficients so the native predictor only sums int8 values.
+        half = (width - 256) // 2
+        for head in (0, half):
+            scale[head+128:head+half] = RESIDUAL_SCALE
+    sample_weights = [4 if source(r) == "dsh" else 1 for r in rows]
+    coeff = np.zeros(width)
+    ranges = [(0, width-256), (width-256, width)] if arch == "routed" else [(0, width)]
+    for a,b in ranges:
+        model = LogisticRegression(fit_intercept=False, solver="liblinear", C=1, random_state=6279)
+        model.fit(x[:,a:b].multiply(scale[a:b]), labels(rows), sample_weight=sample_weights)
+        coeff[a:b] = model.coef_[0] * scale[a:b]
+    return np.clip(np.rint(coeff * SCALE), -127, 127).astype(np.int8)
+
+
+def score_rows(rows, x, weights, arch):
+    if arch != "routed":
+        return np.asarray(x @ weights, dtype=int)
+    main = np.asarray(x[:,:-256] @ weights[:-256], dtype=int)
+    structural = np.asarray(x[:,-256:] @ weights[-256:], dtype=int)
+    admitted = np.array([eligible(*observations(r), r.span) for r in rows], dtype=bool)
+    return np.where(admitted & (main > 0) & (structural > 0), main + structural, 0)
+
+
+def route_ids(rows, arch):
+    if arch == "v1":
+        return np.array([group(r.clock, r.span) for r in rows])
+    return np.array([int(r.clock) for r in rows])
+
+
+def evaluate(rows, scores, cutoffs, arch):
+    prediction = scores >= np.array(cutoffs)[route_ids(rows, arch)]
+    positive = labels(rows)
+    def metrics(mask):
+        return [int(np.sum(mask & positive & prediction)), int(np.sum(mask & positive & ~prediction)),
+                int(np.sum(mask & ~positive & prediction)), int(np.sum(mask & ~positive & ~prediction))]
+    return {k: metrics(np.array(mask)) for k, mask in {
+        "model": [not r.clock for r in rows], "clock": [r.clock for r in rows],
+        "dsh": [source(r) == "dsh" for r in rows], "all": [True] * len(rows),
+    }.items()}
+
+
+def whole_metrics(rows, candidates, owners, designated, decisions):
+    wrong, hit = set(), set()
+    for r,i,target,decision in zip(candidates, owners, designated, decisions, strict=True):
+        if decision:
+            (hit if target and r.positive else wrong).add(i)
+    def counts(ids):
+        missed = {i for i in ids if rows[i].positive and i not in hit}
+        return dict(n=len(ids), exact=len(ids - missed - wrong), wrong=len(ids & wrong),
+                    positive_exact=len((ids & hit) - wrong))
+    natural = {i for i,r in enumerate(rows) if source(r) == "dsh"}
+    return dict(all=counts(set(range(len(rows)))), natural=counts(natural),
+                original_dsh=counts({i for i in natural if rows[i].family.startswith("dsh:dev:")}),
+                safety_dsh=counts({i for i in natural if rows[i].family.startswith("dsh:safety_dev:")}))
+
+
+def calibrated(train, cal, val, xs, width, arch, full):
+    weights = fit(xs[0][:len(train)], train, width, arch)
+    cal_scores = score_rows(cal, xs[1], weights, arch)
+    group_ids = route_ids(cal, arch)
+    cutoffs = []
+    admitted = (np.array([eligible(*observations(r), r.span) for r in cal], dtype=bool)
+                if arch == "routed" else np.ones(len(cal), dtype=bool))
+    for g in range(3 if arch == "v1" else 2):
+        local = group_ids == g
+        negatives = cal_scores[local & admitted & ~labels(cal)]
+        if len(negatives) < 12 or np.sum(local & admitted & labels(cal)) < 12:
+            raise ValueError("Insufficient positive or negative calibration support")
+        cutoffs.append(max(1, int(negatives.max()) + 1))
+    val_scores = score_rows(val, xs[2], weights, arch)
+    metrics = evaluate(val, val_scores, cutoffs, arch)
+    candidates, owners, designated, _ = full
+    scores = score_rows(candidates, xs[3], weights, arch)
+    decisions = scores >= np.array(cutoffs)[route_ids(candidates, arch)]
+    metrics["whole"] = whole_metrics(val, candidates, owners, designated, decisions)
+    return weights, cutoffs, metrics
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--export", action="store_true", help="replace packaged weights")
-    parser.add_argument("--report", type=Path, help="write experiment metrics JSON")
-    parser.add_argument("--reference", type=Path, help="write dev span/output pairs for Rust parity")
-    args = parser.parse_args()
-    generated = corpus("train", 18000)
-    seen = {norm(r.text) for r in generated}
-    train_frames = {frame(r) for r in generated}
-    raw_dev = corpus("dev", 5500)
-    dev = [r for r in raw_dev if norm(r.text) not in seen and frame(r) not in train_frames]
-    dev_seen = {norm(r.text) for r in dev}
-    dev_frames = {frame(r) for r in dev}
-    extra = []
-    for row in supplement():
-        key = norm(row.text)
-        if key not in seen and key not in dev_seen and frame(row) not in dev_frames:
-            seen.add(key)
-            train_frames.add(frame(row))
-            extra.append(row)
-    trained = {}
-    results = []
-    for n in (512, 2048, 8192, len(generated)):
-        for width in (1024, 2048, 3072, 4096, 6144, 8192):
-            fraction = max(1, round(len(extra) * n / len(generated)))
-            rows = generated[:n] + extra[:fraction]
-            weights, cutoffs, parts, seconds = fit(rows, dev, width)
-            tp = sum(p["tp"] for p in parts)
-            recall = tp / sum(p["tp"] + p["fn"] for p in parts)
-            rec = dict(rows=len(rows), width=width, cutoffs=cutoffs, model=parts[0],
-                       clock=parts[1], recall=round(recall, 6), fit_seconds=seconds)
-            results.append(rec)
-            print(json.dumps(rec), flush=True)
-            if n == len(generated):
-                trained[width] = weights, cutoffs, recall
-    best = max(model[2] for model in trained.values())
-    width, (weights, cutoffs, _) = next((w, v) for w, v in trained.items() if v[2] >= best - .01)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--export", action="store_true")
+    p.add_argument("--report", type=Path)
+    p.add_argument("--reference", type=Path)
+    p.add_argument("--partial", action="store_true", help="development dry run while external rows are being prepared")
+    args = p.parse_args()
+    if args.export and args.partial:
+        p.error("--export requires all fixed external splits")
+    train, cal, val, repeated, metadata = splits(args.partial)
+    cal_sentences = cal
+    cal, _, _, cal_extra = scan(cal_sentences)
+    full = scan(val)
+    metadata["additional_cal_candidates"] = cal_extra
+    metadata["additional_val_candidates"] = full[3]
+    grid, finalists = [], []
+    for arch in ("v1", "routed"):
+        for width in WIDTHS:
+            xs = [matrix(rows, width, arch) for rows in (train, cal, val, full[0])]
+            for n in (2048, 8192, 16384, len(train)):
+                weights, cutoffs, metrics = calibrated(train[:n], cal, val, xs, width, arch, full)
+                result = dict(arch=arch, width=width, rows=n, cutoffs=cutoffs, validation=metrics)
+                grid.append(result)
+                print(arch, width, n, metrics["all"], flush=True)
+                if n == len(train):
+                    finalists.append((result, weights))
+    def counts(item):
+        return item[0]["validation"]["all"]
+    # A do-nothing fit cannot earn the preservation tie-break.
+    finalists = [item for item in finalists if all(
+        item[0]["validation"][k][0] > item[0]["validation"][k][1] for k in ("model", "clock")
+    )]
+    if not finalists:
+        raise RuntimeError("No model recovered a majority in both target groups")
+    def wrong(item):
+        whole = item[0]["validation"]["whole"]
+        return (whole["natural"]["wrong"], whole["all"]["wrong"])
+    minimum = min(map(wrong, finalists))
+    safe = [item for item in finalists if wrong(item) == minimum]
+    def true_positives(item):
+        return item[0]["validation"]["whole"]["all"]["positive_exact"]
+    best_tp = max(map(true_positives, safe))
+    margin = sum(r.positive for r in val) * .01
+    choice, weights = min((item for item in safe if true_positives(item) >= best_tp - margin),
+                          key=lambda item: (item[0]["width"], -true_positives(item)))
+    width, arch, cutoffs = choice["width"], choice["arch"], choice["cutoffs"]
+    cal_routes = route_ids(cal, arch)
+    cal_admit = np.array([eligible(*observations(r), r.span) for r in cal], dtype=bool)
+    matched = {}
+    for label, inputs, form in (("volume_only", repeated, arch), ("pooled_features", train, "pooled")):
+        xs = [matrix(rows, width, form) for rows in (inputs, cal, val, full[0])]
+        _, _, matched[label] = calibrated(inputs, cal, val, xs, width, form, full)
     header = b"".join(int(c).to_bytes(2, "little", signed=True) for c in cutoffs)
     artifact = header + weights.tobytes()
-    info = dict(selected=width, cutoffs=cutoffs, bytes=len(artifact),
-                sha256=hashlib.sha256(artifact).hexdigest(), train=len(generated)+len(extra),
-                train_unique_normalized=len(seen), supplement=len(extra), raw_dev=len(raw_dev),
-                dev=len(dev), cross_split_full_text_overlap=len(seen & dev_seen),
-                train_unique_frames=len(train_frames), dev_unique_frames=len(dev_frames),
-                cross_split_frame_overlap=len(train_frames & dev_frames),
-                dev_labels=dict(Counter(r.family for r in dev)), grid=results)
-    print(json.dumps({k:v for k,v in info.items() if k != "grid"}, ensure_ascii=False))
+    info = dict(choice=choice, bytes=len(artifact), nonzero=int(np.count_nonzero(weights)),
+                sha256=hashlib.sha256(artifact).hexdigest(), split_metadata=metadata,
+                sources={split: dict(Counter(source(r) for r in rows))
+                         for split, rows in (("train", train), ("cal", cal_sentences), ("val", val))},
+                subset_sources={n:dict(Counter(source(r) for r in train[:n]))
+                                for n in (2048, 8192, 16384, len(train))},
+                validation_families=dict(Counter(r.family for r in val)),
+                calibration_negative_counts=[int(np.sum((cal_routes == i) & ~labels(cal)))
+                                             for i in range(len(cutoffs))],
+                calibration_admitted=[[int(np.sum((cal_routes == i) & cal_admit & cond))
+                                       for cond in (labels(cal), ~labels(cal))] for i in range(len(cutoffs))],
+                grid=grid, ablations=matched)
+    print(json.dumps({k: v for k, v in info.items() if k != "grid"}, ensure_ascii=False))
     if args.export:
-        (DEST / "weights.i8").write_bytes(artifact)
+        if arch != "routed":
+            raise SystemExit("Baseline won selection; retain it and review the native feature mapping before export")
+        with NamedTemporaryFile(dir=DEST, delete=False) as tmp:
+            tmp.write(artifact)
+            name = Path(tmp.name)
+        try:
+            name.replace(DEST / "weights.i8")
+        finally:
+            name.unlink(missing_ok=True)
     if args.report:
         args.report.write_text(json.dumps(info, indent=2), encoding="utf-8")
     if args.reference:
-        # Use single-candidate utterances only. Python scores use the exported
-        # quantized decision; candidate shape/range belongs to the Rust scanner.
-        scores = matrix(dev, width) @ weights
+        scores = score_rows(val, matrix(val, width, arch), weights, arch)
         with args.reference.open("w", encoding="utf-8") as f:
-            for r, score in zip(dev, scores):
+            for r, score, rid in zip(val, scores, route_ids(val, arch)):
                 f.write(json.dumps(dict(left=r.left, span=r.span, right=r.right, clock=r.clock,
-                                        score=int(score), rewrite=bool(score >= cutoffs[group(r.clock, r.span)])),
+                                        route=int(rid), score=int(score), rewrite=bool(score >= cutoffs[rid])),
                                    ensure_ascii=False) + "\n")
 
 

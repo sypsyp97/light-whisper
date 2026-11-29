@@ -13,6 +13,7 @@ fn main() {
     for (label, input) in [
         ("short", sample.to_owned()),
         ("mixed_x32", sample.repeat(32)),
+        ("mixed_x104", sample.repeat(104)),
         ("plain_x32", plain.repeat(32)),
     ] {
         let mut times = Vec::new();

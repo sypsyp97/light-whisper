@@ -1,0 +1,742 @@
+[
+  {
+    "input": "我在给苹果十四 Pro Max 配防摔壳，有透明的吗？",
+    "expected": "我在给苹果14 Pro Max 配防摔壳，有透明的吗？",
+    "group": "model"
+  },
+  {
+    "input": "你带来的小米十四 Ultra 能借我拍个月亮吗？",
+    "expected": "你带来的小米14 Ultra 能借我拍个月亮吗？",
+    "group": "model"
+  },
+  {
+    "input": "展架上的华为 Mate六十 Pro 好像没充电。",
+    "expected": "展架上的华为 Mate60 Pro 好像没充电。",
+    "group": "model"
+  },
+  {
+    "input": "借测的 Redmi十三 Pro 已经寄回去了。",
+    "expected": "借测的 Redmi13 Pro 已经寄回去了。",
+    "group": "model"
+  },
+  {
+    "input": "这张夜景是用 iPhone十五 Pro 拍的。",
+    "expected": "这张夜景是用 iPhone15 Pro 拍的。",
+    "group": "model"
+  },
+  {
+    "input": "我翻到一张小米十一 Ultra 的旧发票。",
+    "expected": "我翻到一张小米11 Ultra 的旧发票。",
+    "group": "model"
+  },
+  {
+    "input": "店主说荣耀九十 Pro 的镜头圈要另订。",
+    "expected": "店主说荣耀90 Pro 的镜头圈要另订。",
+    "group": "model"
+  },
+  {
+    "input": "小票上的 Pixel八 Pro 是薄荷色。",
+    "expected": "小票上的 Pixel8 Pro 是薄荷色。",
+    "group": "model"
+  },
+  {
+    "input": "书桌抽屉里那支是苹果十三 mini 的转接线。",
+    "expected": "书桌抽屉里那支是苹果13 mini 的转接线。",
+    "group": "model"
+  },
+  {
+    "input": "直播提到的 iPad十，你知道是哪一代吗？",
+    "expected": "直播提到的 iPad10，你知道是哪一代吗？",
+    "group": "model"
+  },
+  {
+    "input": "她找了半天才找到苹果十二 mini 的卡托。",
+    "expected": "她找了半天才找到苹果12 mini 的卡托。",
+    "group": "model"
+  },
+  {
+    "input": "发布会上展示了小米十五 Ultra 的防抖效果。",
+    "expected": "发布会上展示了小米15 Ultra 的防抖效果。",
+    "group": "model"
+  },
+  {
+    "input": "换过电池的 Mate四十 Pro 放我这儿了。",
+    "expected": "换过电池的 Mate40 Pro 放我这儿了。",
+    "group": "model"
+  },
+  {
+    "input": "我预约了荣耀八十 Pro 的寄修。",
+    "expected": "我预约了荣耀80 Pro 的寄修。",
+    "group": "model"
+  },
+  {
+    "input": "这张对焦测试图来自小米十二 Pro。",
+    "expected": "这张对焦测试图来自小米12 Pro。",
+    "group": "model"
+  },
+  {
+    "input": "群里在聊红米十三 Pro 的发热问题。",
+    "expected": "群里在聊红米13 Pro 的发热问题。",
+    "group": "model"
+  },
+  {
+    "input": "右上角那行字是 iPhone十六 Plus。",
+    "expected": "右上角那行字是 iPhone16 Plus。",
+    "group": "model"
+  },
+  {
+    "input": "这根充电线连着苹果十五 Plus。",
+    "expected": "这根充电线连着苹果15 Plus。",
+    "group": "model"
+  },
+  {
+    "input": "把 Pixel九 Pro 的拍摄参数发给我一下。",
+    "expected": "把 Pixel9 Pro 的拍摄参数发给我一下。",
+    "group": "model"
+  },
+  {
+    "input": "我回想了一下，摔坏的是苹果十一 Pro。",
+    "expected": "我回想了一下，摔坏的是苹果11 Pro。",
+    "group": "model"
+  },
+  {
+    "input": "现在点亮的是小米十三 Lite 的屏幕。",
+    "expected": "现在点亮的是小米13 Lite 的屏幕。",
+    "group": "model"
+  },
+  {
+    "input": "不是买新机，我只是找 iPhone十二 Pro 的说明书。",
+    "expected": "不是买新机，我只是找 iPhone12 Pro 的说明书。",
+    "group": "model"
+  },
+  {
+    "input": "橱窗标签上写着华为 Mate五十 Pro。",
+    "expected": "橱窗标签上写着华为 Mate50 Pro。",
+    "group": "model"
+  },
+  {
+    "input": "背包里有一台旧的 OnePlus十二，别压着。",
+    "expected": "背包里有一台旧的 OnePlus12，别压着。",
+    "group": "model"
+  },
+  {
+    "input": "荣耀七十 Pro 的后盖在灯光下偏蓝。",
+    "expected": "荣耀70 Pro 的后盖在灯光下偏蓝。",
+    "group": "model"
+  },
+  {
+    "input": "手机换成小米十四以后，那个软件还能装吗？",
+    "expected": "手机换成小米14以后，那个软件还能装吗？",
+    "group": "model"
+  },
+  {
+    "input": "我的 Pixel七 Pro 卡在了开机页面。",
+    "expected": "我的 Pixel7 Pro 卡在了开机页面。",
+    "group": "model"
+  },
+  {
+    "input": "橙色的是苹果十六 Pro，别拿白色那台。",
+    "expected": "橙色的是苹果16 Pro，别拿白色那台。",
+    "group": "model"
+  },
+  {
+    "input": "在收银小票上找找有没有红米十二的记录。",
+    "expected": "在收银小票上找找有没有红米12的记录。",
+    "group": "model"
+  },
+  {
+    "input": "桌上这部苹果十四 Plus 是展示机。",
+    "expected": "桌上这部苹果14 Plus 是展示机。",
+    "group": "model"
+  },
+  {
+    "input": "新品体验区放着小米十五 Pro 和几副耳机。",
+    "expected": "新品体验区放着小米15 Pro 和几副耳机。",
+    "group": "model"
+  },
+  {
+    "input": "群主录了段华为 Mate三十 Pro 的开机声。",
+    "expected": "群主录了段华为 Mate30 Pro 的开机声。",
+    "group": "model"
+  },
+  {
+    "input": "她看完挂钟，轻声读出六点四分。",
+    "expected": "她看完挂钟，轻声读出6:04。",
+    "group": "time"
+  },
+  {
+    "input": "游客中心十七点零七分锁门，请从东侧出去。",
+    "expected": "游客中心17:07锁门，请从东侧出去。",
+    "group": "time"
+  },
+  {
+    "input": "影院字幕标的散场时刻是二十二点九分。",
+    "expected": "影院字幕标的散场时刻是22:09。",
+    "group": "time"
+  },
+  {
+    "input": "收好票根，车是十一点十二分走。",
+    "expected": "收好票根，车是11:12走。",
+    "group": "time"
+  },
+  {
+    "input": "赛后采访定在十八点五分，别错过。",
+    "expected": "赛后采访定在18:05，别错过。",
+    "group": "time"
+  },
+  {
+    "input": "记下进球的实际时间，北京时间二十点八分。",
+    "expected": "记下进球的实际时间，北京时间20:08。",
+    "group": "time"
+  },
+  {
+    "input": "阅卷老师说，公布成绩的时间改到十四点五分。",
+    "expected": "阅卷老师说，公布成绩的时间改到14:05。",
+    "group": "time"
+  },
+  {
+    "input": "他问现在几点，我说九点七分。",
+    "expected": "他问现在几点，我说9:07。",
+    "group": "time"
+  },
+  {
+    "input": "电台刚才报的是零点零六分。",
+    "expected": "电台刚才报的是0:06。",
+    "group": "time"
+  },
+  {
+    "input": "等表针走到三点十七分，就可以关灯了。",
+    "expected": "等表针走到3:17，就可以关灯了。",
+    "group": "time"
+  },
+  {
+    "input": "这不是分数，墙上那座钟指向四点五分。",
+    "expected": "这不是分数，墙上那座钟指向4:05。",
+    "group": "time"
+  },
+  {
+    "input": "站务员把检票时间念成了十二点零九分。",
+    "expected": "站务员把检票时间念成了12:09。",
+    "group": "time"
+  },
+  {
+    "input": "约好八点八分对表，后来谁也没迟到。",
+    "expected": "约好8:08对表，后来谁也没迟到。",
+    "group": "time"
+  },
+  {
+    "input": "广播：航班将于十六点十三分落地。",
+    "expected": "广播：航班将于16:13落地。",
+    "group": "time"
+  },
+  {
+    "input": "手表昨晚停在二十三点四十九分。",
+    "expected": "手表昨晚停在23:49。",
+    "group": "time"
+  },
+  {
+    "input": "那是十九点零一分发来的一条语音。",
+    "expected": "那是19:01发来的一条语音。",
+    "group": "time"
+  },
+  {
+    "input": "十点五十六分的课堂铃响过之后才有人来。",
+    "expected": "10:56的课堂铃响过之后才有人来。",
+    "group": "time"
+  },
+  {
+    "input": "报纸上预告的日出时刻为五点三分。",
+    "expected": "报纸上预告的日出时刻为5:03。",
+    "group": "time"
+  },
+  {
+    "input": "字幕写着当地时间一点零二分。",
+    "expected": "字幕写着当地时间1:02。",
+    "group": "time"
+  },
+  {
+    "input": "图书馆的灯会在二十一点五十五分熄灭。",
+    "expected": "图书馆的灯会在21:55熄灭。",
+    "group": "time"
+  },
+  {
+    "input": "把起跑时间记成七点十五分可以吗？",
+    "expected": "把起跑时间记成7:15可以吗？",
+    "group": "time"
+  },
+  {
+    "input": "站长刚才又说了一遍，六点十一分。",
+    "expected": "站长刚才又说了一遍，6:11。",
+    "group": "time"
+  },
+  {
+    "input": "展厅在十三点零五分暂停入场检票。",
+    "expected": "展厅在13:05暂停入场检票。",
+    "group": "time"
+  },
+  {
+    "input": "钟楼日记中记下的瞬间是二点二十二分。",
+    "expected": "钟楼日记中记下的瞬间是2:22。",
+    "group": "time"
+  },
+  {
+    "input": "出成绩那天下午，十五点七分我们正在车上。",
+    "expected": "出成绩那天下午，15:07我们正在车上。",
+    "group": "time"
+  },
+  {
+    "input": "我只赶得上那班十七点十六分的轮渡。",
+    "expected": "我只赶得上那班17:16的轮渡。",
+    "group": "time"
+  },
+  {
+    "input": "坐定的时候腕表刚翻到八点零一分。",
+    "expected": "坐定的时候腕表刚翻到8:01。",
+    "group": "time"
+  },
+  {
+    "input": "响铃时间一栏，麻烦填九点十四分。",
+    "expected": "响铃时间一栏，麻烦填9:14。",
+    "group": "time"
+  },
+  {
+    "input": "她在零点五分准时为电台开麦。",
+    "expected": "她在0:05准时为电台开麦。",
+    "group": "time"
+  },
+  {
+    "input": "时间戳明明是二十点二十分，顺序没错。",
+    "expected": "时间戳明明是20:20，顺序没错。",
+    "group": "time"
+  },
+  {
+    "input": "雨量记录仪于十二点四十一分停止采样。",
+    "expected": "雨量记录仪于12:41停止采样。",
+    "group": "time"
+  },
+  {
+    "input": "帮我回忆一下，三点十九分的时候门开着吗？",
+    "expected": "帮我回忆一下，3:19的时候门开着吗？",
+    "group": "time"
+  },
+  {
+    "input": "倒数结束的准确时刻是十点零五分。",
+    "expected": "倒数结束的准确时刻是10:05。",
+    "group": "time"
+  },
+  {
+    "input": "老板把开张时间改成七点二分，讨个好彩头。",
+    "expected": "老板把开张时间改成7:02，讨个好彩头。",
+    "group": "time"
+  },
+  {
+    "input": "课表上写的是上午十一点八分下课。",
+    "expected": "课表上写的是上午11:08下课。",
+    "group": "time"
+  },
+  {
+    "input": "交卷铃在十六点四十分响过一次。",
+    "expected": "交卷铃在16:40响过一次。",
+    "group": "time"
+  },
+  {
+    "input": "晚霞照片的拍摄时间是十九点二十三分。",
+    "expected": "晚霞照片的拍摄时间是19:23。",
+    "group": "time"
+  },
+  {
+    "input": "戴耳机听，二十一点五分有整点外的一次报时。",
+    "expected": "戴耳机听，21:05有整点外的一次报时。",
+    "group": "time"
+  },
+  {
+    "input": "午夜过后，第一趟摆渡车在零点十分开。",
+    "expected": "午夜过后，第一趟摆渡车在0:10开。",
+    "group": "time"
+  },
+  {
+    "input": "请于十四点六分把表演录像切到主机位。",
+    "expected": "请于14:06把表演录像切到主机位。",
+    "group": "time"
+  },
+  {
+    "input": "接线员说通话从十八点零四分开始计费。",
+    "expected": "接线员说通话从18:04开始计费。",
+    "group": "time"
+  },
+  {
+    "input": "我订好二十三点五十二分那趟末班车了。",
+    "expected": "我订好23:52那趟末班车了。",
+    "group": "time"
+  },
+  {
+    "input": "这次表演我愿意打九点五分。",
+    "expected": "这次表演我愿意打九点五分。",
+    "group": "keep"
+  },
+  {
+    "input": "总分十分，他得了七点六分。",
+    "expected": "总分十分，他得了七点六分。",
+    "group": "keep"
+  },
+  {
+    "input": "平均成绩比上一届高零点三分。",
+    "expected": "平均成绩比上一届高零点三分。",
+    "group": "keep"
+  },
+  {
+    "input": "裁判给这套动作八点九分，全场掌声不断。",
+    "expected": "裁判给这套动作八点九分，全场掌声不断。",
+    "group": "keep"
+  },
+  {
+    "input": "这一问她只拿到二点五分。",
+    "expected": "这一问她只拿到二点五分。",
+    "group": "keep"
+  },
+  {
+    "input": "匿名评审最后给了六点八分。",
+    "expected": "匿名评审最后给了六点八分。",
+    "group": "keep"
+  },
+  {
+    "input": "作文扣了一点二分，理由写在旁边。",
+    "expected": "作文扣了一点二分，理由写在旁边。",
+    "group": "keep"
+  },
+  {
+    "input": "榜首的优势只剩零点四分了。",
+    "expected": "榜首的优势只剩零点四分了。",
+    "group": "keep"
+  },
+  {
+    "input": "这题最多能拿三点五分，不能再多。",
+    "expected": "这题最多能拿三点五分，不能再多。",
+    "group": "keep"
+  },
+  {
+    "input": "两个班的数学均分相差一点八分。",
+    "expected": "两个班的数学均分相差一点八分。",
+    "group": "keep"
+  },
+  {
+    "input": "我的评分是四点七分，食物不错。",
+    "expected": "我的评分是四点七分，食物不错。",
+    "group": "keep"
+  },
+  {
+    "input": "请写出零点二五分米所对应的长度。",
+    "expected": "请写出零点二五分米所对应的长度。",
+    "group": "keep"
+  },
+  {
+    "input": "瓶口要留二点五厘米的空隙。",
+    "expected": "瓶口要留二点五厘米的空隙。",
+    "group": "keep"
+  },
+  {
+    "input": "套餐的单价是十二点五元。",
+    "expected": "套餐的单价是十二点五元。",
+    "group": "keep"
+  },
+  {
+    "input": "他们被扣了三分，随后申请重判。",
+    "expected": "他们被扣了三分，随后申请重判。",
+    "group": "keep"
+  },
+  {
+    "input": "我只摘了苹果十二个，并没有拿走箱子。",
+    "expected": "我只摘了苹果十二个，并没有拿走箱子。",
+    "group": "keep"
+  },
+  {
+    "input": "记一下，这批苹果十五箱明天才运来。",
+    "expected": "记一下，这批苹果十五箱明天才运来。",
+    "group": "keep"
+  },
+  {
+    "input": "红米十斤和糯米五斤一起送到。",
+    "expected": "红米十斤和糯米五斤一起送到。",
+    "group": "keep"
+  },
+  {
+    "input": "小米十三袋装不下这个橱柜。",
+    "expected": "小米十三袋装不下这个橱柜。",
+    "group": "keep"
+  },
+  {
+    "input": "苹果十四公斤，称完放这儿。",
+    "expected": "苹果十四公斤，称完放这儿。",
+    "group": "keep"
+  },
+  {
+    "input": "“三星高照”这几个字应该横着写。",
+    "expected": "“三星高照”这几个字应该横着写。",
+    "group": "keep"
+  },
+  {
+    "input": "一加一等于二，小朋友回答得很快。",
+    "expected": "一加一等于二，小朋友回答得很快。",
+    "group": "keep"
+  },
+  {
+    "input": "她从十三香里闻到了花椒的味道。",
+    "expected": "她从十三香里闻到了花椒的味道。",
+    "group": "keep"
+  },
+  {
+    "input": "十万个为什么放在哪一层？",
+    "expected": "十万个为什么放在哪一层？",
+    "group": "keep"
+  },
+  {
+    "input": "我念一遍歌词，三天三夜也念不完。",
+    "expected": "我念一遍歌词，三天三夜也念不完。",
+    "group": "keep"
+  },
+  {
+    "input": "二十四节气与十二生肖是两套系统。",
+    "expected": "二十四节气与十二生肖是两套系统。",
+    "group": "keep"
+  },
+  {
+    "input": "请把七巧板和九连环放回教具柜。",
+    "expected": "请把七巧板和九连环放回教具柜。",
+    "group": "keep"
+  },
+  {
+    "input": "寄件地址写的是五一路，不要改。",
+    "expected": "寄件地址写的是五一路，不要改。",
+    "group": "keep"
+  },
+  {
+    "input": "我们在三里屯的路口碰头。",
+    "expected": "我们在三里屯的路口碰头。",
+    "group": "keep"
+  },
+  {
+    "input": "三三两两的游客还在排队。",
+    "expected": "三三两两的游客还在排队。",
+    "group": "keep"
+  },
+  {
+    "input": "七七八八的零配件都收好了。",
+    "expected": "七七八八的零配件都收好了。",
+    "group": "keep"
+  },
+  {
+    "input": "从五四运动谈起，再讲到当代史。",
+    "expected": "从五四运动谈起，再讲到当代史。",
+    "group": "keep"
+  },
+  {
+    "input": "原样保留 07:06 和编号 M13-01。",
+    "expected": "原样保留 07:06 和编号 M13-01。",
+    "group": "keep"
+  },
+  {
+    "input": "这个系列的中文名就叫十二夜。",
+    "expected": "这个系列的中文名就叫十二夜。",
+    "group": "keep"
+  },
+  {
+    "input": "小米粥还要再煮十分钟。",
+    "expected": "小米粥还要再煮十分钟。",
+    "group": "keep"
+  },
+  {
+    "input": "清单里标的是苹果 15 Pro，空格也留着。",
+    "expected": "清单里标的是苹果 15 Pro，空格也留着。",
+    "group": "keep"
+  },
+  {
+    "input": "温度是零下三点五度，不是整数。",
+    "expected": "温度是零下三点五度，不是整数。",
+    "group": "keep"
+  },
+  {
+    "input": "这是个计时任务，全程用了九点五分钟。",
+    "expected": "这是个计时任务，全程用了九点五分钟。",
+    "group": "keep"
+  },
+  {
+    "input": "初稿把时间写成二十六点零二分，等编辑核实。",
+    "expected": "初稿把时间写成二十六点零二分，等编辑核实。",
+    "group": "keep"
+  },
+  {
+    "input": "报时稿里误写了八点七十分，暂时照录。",
+    "expected": "报时稿里误写了八点七十分，暂时照录。",
+    "group": "keep"
+  },
+  {
+    "input": "诗中的半夜三更只是个说法。",
+    "expected": "诗中的半夜三更只是个说法。",
+    "group": "keep"
+  },
+  {
+    "input": "我说的是九点钟方向，不是约见时间。",
+    "expected": "我说的是九点钟方向，不是约见时间。",
+    "group": "keep"
+  },
+  {
+    "input": "叫号屏显示 A09，下一位是 A10。",
+    "expected": "叫号屏显示 A09，下一位是 A10。",
+    "group": "keep"
+  },
+  {
+    "input": "他复述了那句“九九归一”。",
+    "expected": "他复述了那句“九九归一”。",
+    "group": "keep"
+  },
+  {
+    "input": "那个符号后面是 ０９：２５，全角原样抄写。",
+    "expected": "那个符号后面是 ０９：２５，全角原样抄写。",
+    "group": "keep"
+  },
+  {
+    "input": "比赛在十九点六分开场，最后一跳打了八点六分。",
+    "expected": "比赛在19:06开场，最后一跳打了八点六分。",
+    "group": "mixed"
+  },
+  {
+    "input": "苹果十二箱在仓库，苹果十二 Pro 在维修台。",
+    "expected": "苹果十二箱在仓库，苹果12 Pro 在维修台。",
+    "group": "mixed"
+  },
+  {
+    "input": "成绩是九点五分，公布成绩的时间是九点零五分。",
+    "expected": "成绩是九点五分，公布成绩的时间是9:05。",
+    "group": "mixed"
+  },
+  {
+    "input": "他说十一点七分带小米十四 Ultra 来给大家合影。",
+    "expected": "他说11:07带小米14 Ultra 来给大家合影。",
+    "group": "mixed"
+  },
+  {
+    "input": "红米十斤放在左边，红米十三 Pro 的价签在右边。",
+    "expected": "红米十斤放在左边，红米13 Pro 的价签在右边。",
+    "group": "mixed"
+  },
+  {
+    "input": "到十四点十九分再开票，节目叫《十二夜》。",
+    "expected": "到14:19再开票，节目叫《十二夜》。",
+    "group": "mixed"
+  },
+  {
+    "input": "我的 iPhone十四 Plus 设了五点零九分的闹钟。",
+    "expected": "我的 iPhone14 Plus 设了5:09的闹钟。",
+    "group": "mixed"
+  },
+  {
+    "input": "表演在十八点十七分结束，裁判平均给了七点二分。",
+    "expected": "表演在18:17结束，裁判平均给了七点二分。",
+    "group": "mixed"
+  },
+  {
+    "input": "拿走两个苹果的人就是拿着苹果十五 Pro 的那位。",
+    "expected": "拿走两个苹果的人就是拿着苹果15 Pro 的那位。",
+    "group": "mixed"
+  },
+  {
+    "input": "第二场的开场是十点二分，地点还在五一路。",
+    "expected": "第二场的开场是10:02，地点还在五一路。",
+    "group": "mixed"
+  },
+  {
+    "input": "我把十二生肖邮票放在 Pixel八 Pro 的包装盒里了。",
+    "expected": "我把十二生肖邮票放在 Pixel8 Pro 的包装盒里了。",
+    "group": "mixed"
+  },
+  {
+    "input": "先在零点十分对齐时间戳，再到零点二十分复查。",
+    "expected": "先在0:10对齐时间戳，再到0:20复查。",
+    "group": "mixed"
+  },
+  {
+    "input": "昨天给了四点五分的那位评委今天十点五分才来。",
+    "expected": "昨天给了四点五分的那位评委今天10:05才来。",
+    "group": "mixed"
+  },
+  {
+    "input": "更新说明写着 iPhone十三 mini；旧文档写的是 iPhone 13 mini。",
+    "expected": "更新说明写着 iPhone13 mini；旧文档写的是 iPhone 13 mini。",
+    "group": "mixed"
+  },
+  {
+    "input": "会议主题是二十四节气，主持人说八点三十四分试音。",
+    "expected": "会议主题是二十四节气，主持人说8:34试音。",
+    "group": "mixed"
+  },
+  {
+    "input": "进场要看票。票面时刻印成 12:30，后来广播又说改到十二点四十分，请以广播为准。",
+    "expected": "进场要看票。票面时刻印成 12:30，后来广播又说改到12:40，请以广播为准。",
+    "group": "mixed"
+  },
+  {
+    "input": "他在台下举起手里的小米十三 Pro 给展签拍照，回来后翻了两页说明书，才知道展品叫九连环。",
+    "expected": "他在台下举起手里的小米13 Pro 给展签拍照，回来后翻了两页说明书，才知道展品叫九连环。",
+    "group": "mixed"
+  },
+  {
+    "input": "播音稿写十七点八分开始，随后播放一段关于七巧板的录音。",
+    "expected": "播音稿写17:08开始，随后播放一段关于七巧板的录音。",
+    "group": "mixed"
+  },
+  {
+    "input": "你说的四点九分是评分，我想问的是列车几点走；她看了眼车票，答四点零九分。",
+    "expected": "你说的四点九分是评分，我想问的是列车几点走；她看了眼车票，答4:09。",
+    "group": "mixed"
+  },
+  {
+    "input": "止步线旁边挂着十二生肖的灯笼。排练持续了很久，导演最后才让大家在二十一点零五分散场。",
+    "expected": "止步线旁边挂着十二生肖的灯笼。排练持续了很久，导演最后才让大家在21:05散场。",
+    "group": "mixed"
+  },
+  {
+    "input": "别认错柜台了，左边是卖小米粥的，右边才有人演示小米十五 Ultra。",
+    "expected": "别认错柜台了，左边是卖小米粥的，右边才有人演示小米15 Ultra。",
+    "group": "mixed"
+  },
+  {
+    "input": "早晨六点五分还有雾，到了八点十五分才看清外面的三里屯路牌。",
+    "expected": "早晨6:05还有雾，到了8:15才看清外面的三里屯路牌。",
+    "group": "mixed"
+  },
+  {
+    "input": "归档时既要存原本的 0:10，也要注明零点十一分收到更正。",
+    "expected": "归档时既要存原本的 0:10，也要注明0:11收到更正。",
+    "group": "mixed"
+  },
+  {
+    "input": "等到十三点十七分再把华为 Mate六十 Pro 送过来。",
+    "expected": "等到13:17再把华为 Mate60 Pro 送过来。",
+    "group": "mixed"
+  },
+  {
+    "input": "他抱着一盒十三香走过来，问店主有没有苹果十六 Pro 的保护套。",
+    "expected": "他抱着一盒十三香走过来，问店主有没有苹果16 Pro 的保护套。",
+    "group": "mixed"
+  },
+  {
+    "input": "发布会十五点零三分开，荣耀九十 Pro 是其中一台旧款演示机。",
+    "expected": "发布会15:03开，荣耀90 Pro 是其中一台旧款演示机。",
+    "group": "mixed"
+  },
+  {
+    "input": "展柜里是七巧板和三国演义的插画，柜外那台标作苹果十一 Pro 的手机一直在循环播放导览。",
+    "expected": "展柜里是七巧板和三国演义的插画，柜外那台标作苹果11 Pro 的手机一直在循环播放导览。",
+    "group": "mixed"
+  },
+  {
+    "input": "一加一等于二；这不是手机。另一栏的型号才是 OnePlus十二。",
+    "expected": "一加一等于二；这不是手机。另一栏的型号才是 OnePlus12。",
+    "group": "mixed"
+  },
+  {
+    "input": "排练通知写明二十点十二分重新集合，旧的十二生肖背景板要保留。",
+    "expected": "排练通知写明20:12重新集合，旧的十二生肖背景板要保留。",
+    "group": "mixed"
+  }
+]
