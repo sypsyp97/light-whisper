@@ -1,9 +1,7 @@
 use super::{poll_device_code_authorization_at, OpenaiCodexOauthDeviceCodeChallenge};
+use crate::services::oauth_device_http_fixture::{client, Fixture};
 use serde_json::{json, Value};
 use std::time::Duration;
-#[path = "oauth_device_http_fixture.rs"]
-mod http;
-use http::{client, Fixture};
 
 fn challenge() -> OpenaiCodexOauthDeviceCodeChallenge {
     serde_json::from_value(json!({"verificationUrl":"https://auth.openai.com/codex/device","userCode":"ABC","deviceAuthId":"fixture","intervalSecs":1})).unwrap()

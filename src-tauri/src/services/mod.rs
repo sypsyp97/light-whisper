@@ -28,6 +28,8 @@ pub(crate) fn prepare_dictation_text(text: &str, enabled: bool) -> std::borrow::
 
 mod oauth_callback;
 mod oauth_device;
+#[cfg(test)]
+mod oauth_device_http_fixture;
 pub mod profile_service;
 pub mod qwen_hotword_service;
 pub mod screen_capture_service;

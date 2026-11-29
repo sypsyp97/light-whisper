@@ -1,9 +1,7 @@
 use super::{poll_device_code_token_at, request_device_code_at, GrokBuildOauthDeviceCodeChallenge};
+use crate::services::oauth_device_http_fixture::{client, Fixture};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-#[path = "oauth_device_http_fixture.rs"]
-mod http;
-use http::{client, Fixture};
 
 const PLAIN: &str = "https://auth.x.ai/device";
 const COMPLETE: &str = "https://accounts.x.ai/device?user_code=ABC";
