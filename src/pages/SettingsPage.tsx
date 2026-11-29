@@ -28,6 +28,7 @@ import {
   setScreenVisionConfig,
   getScreenVisionApiKey,
   setScreenVisionApiKey,
+  setLocalNumberFormatting,
   setSoundEnabled,
   setTranslationTarget,
   setTranslationHotkey,
@@ -251,6 +252,7 @@ export default function SettingsPage({
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileLoadError, setProfileLoadError] = useState(false);
   const [profileLoadPending, setProfileLoadPending] = useState(false);
+  const [numberFormatSaving, setNumberFormatSaving] = useState(false);
   const settingsReady = profile !== null && !profileLoadError;
 
 
@@ -2819,6 +2821,35 @@ export default function SettingsPage({
                   </div>
                 </button>
               ))}
+            </div>
+            <div className="settings-row" style={{ marginTop: 6 }}>
+              <div className="input-method-item-body">
+                <span className="permission-label">{t("settings.localNumberFormatting")}</span>
+                <span id="local-number-format-hint" className="settings-option-desc">{t("settings.localNumberFormattingHint")}</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-label={t("settings.localNumberFormatting")}
+                aria-describedby="local-number-format-hint"
+                aria-checked={profile?.local_number_formatting ?? false}
+                disabled={!settingsReady || numberFormatSaving}
+                className="toggle-switch"
+                onClick={async () => {
+                  const next = !profile?.local_number_formatting;
+                  setNumberFormatSaving(true);
+                  try {
+                    await setLocalNumberFormatting(next);
+                    setProfile(current => current && { ...current, local_number_formatting: next });
+                  } catch (error) {
+                    toast.error(error instanceof Error ? error.message : t("common.error"));
+                  } finally {
+                    setNumberFormatSaving(false);
+                  }
+                }}
+              >
+                <div className="toggle-knob" />
+              </button>
             </div>
             <div className="settings-row" style={{ marginTop: 6 }}>
               <span className="permission-label">{t("settings.recordingSound")}</span>

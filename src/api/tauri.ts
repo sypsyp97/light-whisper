@@ -221,6 +221,10 @@ export function setInputMethodCommand(method: string): Promise<void> {
   return invokeCommand<void>("set_input_method", { method });
 }
 
+export function setLocalNumberFormatting(enabled: boolean): Promise<void> {
+  return invokeCommand<void>("set_local_number_formatting", { enabled });
+}
+
 export function setSoundEnabled(enabled: boolean): Promise<void> {
   return invokeCommand<void>("set_sound_enabled", { enabled });
 }

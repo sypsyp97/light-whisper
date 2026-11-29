@@ -31,6 +31,7 @@ An AI account is not necessary for local dictation. For AI polish, translation, 
 |:--|:--|
 | **Dictation and translation** | Text input in the active app, with optional translation. |
 | **Live subtitles** | Local results in a floating window, with committed text and a preview that can change. |
+| **Local number formatting** | Enable it under **Settings → Input Method** to write Chinese model numbers and clock times as digits, even with AI Polish off. The formatter is bundled and defaults to off. |
 | **AI polish** | Text changes from your instructions. Auto mode can keep text without changes. |
 | **Voice and selection assistants** | Questions, text editing, translation, explanations, and search. Optional context includes the app, selected text, or a screenshot. |
 | **Personalization** | Hotwords, learned corrections, and different instructions and processing rules for each app. |

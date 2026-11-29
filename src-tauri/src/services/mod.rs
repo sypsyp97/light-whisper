@@ -14,6 +14,18 @@ pub mod jev_tasks;
 pub mod llm_client;
 pub mod llm_provider;
 pub mod model_connection;
+mod number_format;
+#[cfg(test)]
+mod number_format_tests;
+
+pub(crate) fn prepare_dictation_text(text: &str, enabled: bool) -> std::borrow::Cow<'_, str> {
+    if enabled {
+        number_format::format_numbers(text).into()
+    } else {
+        text.into()
+    }
+}
+
 mod oauth_callback;
 mod oauth_device;
 pub mod profile_service;

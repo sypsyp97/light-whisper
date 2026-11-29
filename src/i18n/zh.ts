@@ -379,6 +379,8 @@ const zh = {
     directInputDesc: "不占用剪贴板",
     clipboardPaste: "剪贴板粘贴",
     clipboardPasteDesc: "兼容中文输入法",
+    localNumberFormatting: "本地数字格式化",
+    localNumberFormattingHint: "把口述的型号和时刻写成数字，例如苹果13 Pro Max 和 9:25。关闭 AI 润色时也生效。",
     recordingSound: "录音提示音",
     aiPolish: "AI 润色",
     enableAiPolish: "启用 AI 润色",

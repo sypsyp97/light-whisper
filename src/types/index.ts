@@ -222,6 +222,7 @@ export interface LlmProviderConfig {
 
 
 export interface UserProfile {
+  local_number_formatting?: boolean;
   autostart_minimized?: boolean;
   r2t2?: { context: string; language: string | null };
   hot_words: HotWord[];

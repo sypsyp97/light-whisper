@@ -381,6 +381,8 @@ const en: TranslationSchema = {
     directInputDesc: "Does not use clipboard",
     clipboardPaste: "Clipboard Paste",
     clipboardPasteDesc: "Compatible with CJK input methods",
+    localNumberFormatting: "Local number formatting",
+    localNumberFormattingHint: "Write Chinese model numbers and clock times as digits, even with AI Polish off.",
     recordingSound: "Recording Sound",
     aiPolish: "AI Polish",
     enableAiPolish: "Enable AI Polish",
