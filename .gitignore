@@ -135,6 +135,7 @@ models/
 cache/
 *.model
 *.bin
+!/src-tauri/src/services/number_format/context.bin
 
 
 *.wav

@@ -138,7 +138,8 @@
     ],
     "commands::audio::stop_recording": [
       "recording",
-      "capture"
+      "capture",
+      "local-number-formatting"
     ],
     "commands::audio::get_recording_snapshot": [
       "recording",
@@ -458,7 +459,8 @@
       "history"
     ],
     "commands::history::reprocess_transcription_history": [
-      "history"
+      "history",
+      "local-number-formatting"
     ],
     "commands::funasr::get_gpu_idle_seconds": [
       "gpu-idle"
@@ -481,6 +483,11 @@
     "commands::audio::cancel_dictation_polish": [
       "recording",
       "transport"
+    ],
+    "commands::profile::set_local_number_formatting": [
+      "profile-save",
+      "ui-preferences",
+      "local-number-formatting"
     ]
   },
   "events": {
@@ -2530,6 +2537,27 @@
         "src-tauri/resources/test_qwen_preview_final_reuse.py#test_start_and_reset_discard_old_preview_before_a_new_short_capture"
       ],
       "assumptions": "Thresholds 1/2/3 and cutoff 4 preserve production ordering without a fixed samples-per-unit ratio. Each capture step adds one or two units, up to ten, with an eight-unit window. One live job and nonempty publications are modelled. Launch abstracts replacement of a queued snapshot in _submit or a prepared snapshot when the next preparation completes. The model omits overlapping jobs, suppression and thread scheduling. The base-class finish rule reuses published text covering the capture inside the window. The pipeline can also reuse an exact in-flight job, exercised by test_qwen_pipeline.py#test_feed_acknowledges_during_native_and_only_latest_pending_runs. Five safety controls cover stale publication, incomplete or out-of-window finish reuse, frozen thresholds and lagged threshold decisions. The separate witness requires a new queued job to identify the earlier job it replaced. These finite checks do not establish runtime latency."
+    },
+    "local-number-formatting": {
+      "obligation": "Final dictation and history reprocessing prepare opted-in ASR text before optional AI polish. Live dictation keeps the prepared text on cancellation or error. Formatting alone leaves AI polish attribution false.",
+      "models": {
+        "LocalNumberFormattingRoutes": [
+          "Finish",
+          "Completion"
+        ]
+      },
+      "implementation": [
+        "src-tauri/src/services/mod.rs#fn prepare_dictation_text(",
+        "src-tauri/src/services/audio_service/finalize.rs#let polished = text != prepared",
+        "src-tauri/src/commands/history.rs#prepare_dictation_text("
+      ],
+      "evidence": [
+        "src-tauri/tests/local_number_formatting_routes.rs",
+        "src-tauri/src/services/ai_polish_service.rs#local_number_formatting_remains_available_through_ai_off_passthrough",
+        "src-tauri/src/state/user_profile.rs#local_number_formatting_persists_and_defaults_off_for_older_profiles",
+        "src/pages/__tests__/SettingsPageProviderDiscovery.test.tsx#SettingsPage local number formatting"
+      ],
+      "assumptions": "Two preference values, five routing classes and five polish outcomes. Assistant, edit and interim routes model only the local preparation stage. History reprocessing preserves explicit errors. Text classes abstract the formatter output; model inference, native clipboard behavior and asynchronous persistence have separate checks."
     }
   },
   "runs": {
@@ -2752,6 +2780,9 @@
     ],
     "QwenPreviewCadence": [
       "QwenPreviewCadence.cfg"
+    ],
+    "LocalNumberFormattingRoutes": [
+      "LocalNumberFormattingRoutes.cfg"
     ]
   },
   "actions": {
@@ -3067,6 +3098,9 @@
       "Cancel",
       "Finish",
       "Reset"
+    ],
+    "LocalNumberFormattingRoutes": [
+      "Finish"
     ]
   },
   "negative": [
@@ -4554,6 +4588,12 @@
       "config": "QwenPreviewCadenceCancelWitness.cfg",
       "invariant": "PendingReplacementNotReached",
       "purpose": "Reachability witness for launching a new preview while the previous job is still in the queue or prepared, which is the replacement the runtime must discard; it is not a safety negative."
+    },
+    {
+      "name": "local-number-formatting-raw-fallback",
+      "model": "LocalNumberFormattingRoutes",
+      "config": "LocalNumberFormattingRoutesNegative.cfg",
+      "invariant": "PreservePrepared"
     }
   ],
   "command_implementation": {
@@ -4688,6 +4728,7 @@
     "commands::funasr::set_audio_processing_enabled": "src-tauri/src/commands/funasr.rs#fn set_audio_processing_enabled(",
     "commands::profile::get_profile_save_status": "src-tauri/src/commands/profile.rs#pub fn get_profile_save_status",
     "commands::profile::retry_profile_save": "src-tauri/src/commands/profile.rs#pub async fn retry_profile_save",
-    "commands::audio::cancel_dictation_polish": "src-tauri/src/commands/audio.rs#fn cancel_dictation_polish("
+    "commands::audio::cancel_dictation_polish": "src-tauri/src/commands/audio.rs#fn cancel_dictation_polish(",
+    "commands::profile::set_local_number_formatting": "src-tauri/src/commands/profile.rs#fn set_local_number_formatting("
   }
 }

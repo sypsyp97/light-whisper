@@ -111,6 +111,8 @@ pub struct R2T2Config {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UserProfile {
     #[serde(default)]
+    pub local_number_formatting: bool,
+    #[serde(default)]
     pub autostart_minimized: bool,
     #[serde(default)]
     pub r2t2: R2T2Config,
@@ -866,6 +868,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn local_number_formatting_persists_and_defaults_off_for_older_profiles() {
+        let field = "local_number_formatting";
+        let mut saved = serde_json::to_value(UserProfile::default()).unwrap();
+        saved.as_object_mut().unwrap().remove(field);
+        let legacy: UserProfile = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(legacy).unwrap()[field], false);
+
+        for enabled in [true, false] {
+            saved[field] = enabled.into();
+            let restored: UserProfile = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(serde_json::to_value(restored).unwrap()[field], enabled);
+        }
+    }
     #[test]
     fn autostart_minimized_defaults_off_for_legacy_profiles_and_round_trips() {
         let mut value = serde_json::to_value(UserProfile::default()).unwrap();

@@ -84,6 +84,7 @@ zip = "2"
 
 rfd = "0.15"
 scraper = { version = "0.27", default-features = false }
+text-processing-rs = { version = "=0.3.4", default-features = false }
 
 
 [target.'cfg(target_os = "windows")'.dependencies]

@@ -780,8 +780,15 @@ pub async fn finalize_recording(
                 DictationOutputMode::Original => Some(None),
                 DictationOutputMode::Translated => None,
             });
-        let (profile_translation_target, polish_audit_enabled) = state
-            .with_profile(|profile| (profile.translation_target.clone(), profile.jev.polish_audit));
+        let (profile_translation_target, polish_audit_enabled, format_numbers) = state
+            .with_profile(|profile| {
+                (
+                    profile.translation_target.clone(),
+                    profile.jev.polish_audit,
+                    profile.local_number_formatting,
+                )
+            });
+        let prepared = crate::services::prepare_dictation_text(&text, format_numbers);
         let effective_translation_target = translation_override
             .clone()
             .unwrap_or(profile_translation_target);
@@ -791,7 +798,7 @@ pub async fn finalize_recording(
         {
             Some(ai_polish_service::build_jev_audit_policy(
                 state.inner(),
-                &original,
+                &prepared,
                 translation_override.clone(),
                 app_profile.custom_prompt.as_deref(),
                 app_context.as_deref(),
@@ -820,7 +827,7 @@ pub async fn finalize_recording(
         let polish_result = ai_polish_service::run_cancellable_polish(
             ai_polish_service::polish_text_with_overrides_detailed(
                 state.inner(),
-                &text,
+                &prepared,
                 &app_handle,
                 session_id,
                 ai_polish_service::PolishOverrides {
@@ -845,22 +852,22 @@ pub async fn finalize_recording(
                 (outcome.text, outcome.provider, outcome.model, timing)
             }
             Err(error) if error == ai_polish_service::POLISH_CANCELLED_ERROR => {
-                log::info!("已跳过润色，使用识别原文 (session {})", session_id);
-                (original.clone(), None, None, Some(elapsed_polish_ms))
+                log::info!("已跳过润色，使用本地听写结果 (session {})", session_id);
+                (prepared.to_string(), None, None, Some(elapsed_polish_ms))
             }
             Err(error) => {
-                log::warn!("AI 润色失败，使用原文: {}", error);
-                (original.clone(), None, None, None)
+                log::warn!("AI 润色失败，使用本地听写结果: {}", error);
+                (prepared.to_string(), None, None, None)
             }
         };
-        let polished = text != original;
+        let polished = text != prepared;
         if polished {
             if let Some(policy) = audit_policy {
                 crate::services::jev_review::schedule_polish_audit(
                     &app_handle,
                     state.inner(),
                     session_id,
-                    &original,
+                    &prepared,
                     &text,
                     policy,
                 );
@@ -1353,7 +1360,7 @@ mod tests {
             .filter(|character| !character.is_whitespace())
             .collect();
         let polish_completed = normalized
-            .find("letpolished=text!=original;")
+            .find("matchpolish_result{")
             .expect("dictation should resolve AI polish before pasting");
         let paste = normalized
             .find("do_paste(")

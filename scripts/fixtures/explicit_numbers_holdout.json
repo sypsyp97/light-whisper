@@ -1,0 +1,21 @@
+[
+  {"family":"warehouse","segments":["移交清单上写着",["quantity","四百零八","408"],"个纸箱，其中",["quantity","六十","60"],"个已经封好。"]},
+  {"family":"inventory","segments":["复核完毕，柜里实际有",["quantity","三千零二","3002"],"个零件。"]},
+  {"family":"ledger","segments":["报表上的合计是",["quantity","一万零一","10001"],"个，末尾保留了批注。"]},
+  {"family":"schedule","segments":["值班表上注明明天",["hour","五","5"],"点交班，具体地点稍后通知。"]},
+  {"family":"departure","segments":["末班车预计在",["clock","十点四十二分","10:42"],"离站。"]},
+  {"family":"alarm","segments":["请把叫醒服务安排在清晨",["clock","七点零八分","7:08"],"。"]},
+  {"family":"review","segments":["盲评结束后，评委给这幅画打了",["decimal","八点三","8.3"],"分。"]},
+  {"family":"exam","segments":["成绩单显示历史考了",["score","九十八","98"],"分，数学成绩尚未公布。"]},
+  {"family":"measurement","segments":["把标有 ",["decimal","二点五","2.5"]," KG 的那袋样品放回去。"]},
+  {"family":"catalog","segments":["客户想试一下苹果",["model","十四","14"]," Pro Max，颜色暂时没定。"]},
+  {"family":"interview","segments":["这次访谈从",["clock","九点三十五分","9:35"],"开始，采访者带着苹果",["model","十五","15"]," Pro Max 来录音。"]},
+  {"family":"daylog","segments":["今天",["hour","八","8"],"点出发，现场收到了",["quantity","七十二","72"],"个有效回复。"]},
+  {"family":"folk-art","segments":["剪纸课的主题是十二生肖，照片命名为 Zodiac_02。"]},
+  {"family":"feedback","segments":["老师叮嘱大家专心做事，别三心二意。"]},
+  {"family":"voice-note","segments":["原文写的是食物、失误和实务，换行后还有一个英文缩写 IT。"]},
+  {"family":"layout","segments":["\tBuild_4096 / Pro MAX ；保留这个冒号：\n🙂  "]},
+  {"family":"broken-tag","segments":["录入员把数量写成了十百个，先照原样归档。"]},
+  {"family":"damaged-decimal","segments":["原标签上写着两点点三 KG，等待人工确认。"]},
+  {"family":"already-formatted","segments":["从 6:07 到 9:25，记录中始终写着 1.5 KG。"]}
+]

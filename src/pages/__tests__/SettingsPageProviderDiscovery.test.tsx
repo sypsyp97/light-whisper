@@ -47,6 +47,7 @@ const tauriMock = vi.hoisted(() => ({
   removeCorrection: vi.fn(),
   removeCustomProvider: vi.fn(),
   removeHotWord: vi.fn(),
+  setLocalNumberFormatting: vi.fn(),
   setAiPolishConfig: vi.fn(),
   saveAiPolishApiKey: vi.fn(),
   setAlibabaAsrModel: vi.fn(),
@@ -2023,5 +2024,36 @@ describe("SettingsPage cached catalog warning visibility", () => {
     expect(screen.getByText(target === "polish" ? "Polish catalog refresh unavailable" : "Assistant catalog refresh unavailable")).toBeVisible();
     fireEvent.click(option);
     expect(screen.getByRole("textbox", { name: target === "polish" ? "Model name" : "Assistant model name" })).toHaveValue(`cached-${target}`);
+  });
+});
+
+describe("SettingsPage local number formatting", () => {
+  const name = /number.*format|format.*number/i;
+
+  it("defaults off for an older profile and saves independently of AI polish", async () => {
+    await renderSettings();
+    const control = screen.getByRole("switch", { name });
+    const polish = screen.getByRole("group", { name: "settings.aiPolish" });
+    expect(within(polish).getByRole("button", { name: "settings.processingModeOff" })).toHaveAttribute("aria-pressed", "true");
+    expect(control.closest("section")?.dataset.navId).toBe("input");
+    expect(control).not.toBeChecked();
+    fireEvent.click(control);
+    await waitFor(() => expect(tauriMock.setLocalNumberFormatting).toHaveBeenCalledExactlyOnceWith(true));
+    await waitFor(() => expect(control).toBeChecked());
+    expect(tauriMock.setAiPolishConfig).not.toHaveBeenCalled();
+  });
+
+  it("hydrates an enabled preference and recovers from a rejected change", async () => {
+    const profile = { ...baseProfile, local_number_formatting: true };
+    tauriMock.setLocalNumberFormatting.mockRejectedValueOnce(new Error("synthetic save failure"));
+    await renderSettings(profile);
+    const control = screen.getByRole("switch", { name });
+    expect(control).toBeChecked();
+    fireEvent.click(control);
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
+    expect(control).toBeChecked();
+    fireEvent.click(control);
+    await waitFor(() => expect(control).not.toBeChecked());
+    expect(tauriMock.setLocalNumberFormatting.mock.calls).toEqual([[false], [false]]);
   });
 });

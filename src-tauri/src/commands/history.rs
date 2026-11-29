@@ -188,13 +188,18 @@ async fn reprocess_stored_history(
         .app_window_title
         .as_deref()
         .unwrap_or_default();
-    let resolved =
-        state.with_profile(|profile| profile.resolve_app_profile(process_name, window_title));
+    let (resolved, format_numbers) = state.with_profile(|profile| {
+        (
+            profile.resolve_app_profile(process_name, window_title),
+            profile.local_number_formatting,
+        )
+    });
+    let prepared = crate::services::prepare_dictation_text(&original_text, format_numbers);
     let app_context = foreground::prompt_context_from_parts(process_name, window_title);
     let polish_started = Instant::now();
     let polish_outcome = ai_polish_service::polish_text_with_overrides_detailed(
         state,
-        &original_text,
+        &prepared,
         app_handle,
         0,
         ai_polish_service::PolishOverrides {

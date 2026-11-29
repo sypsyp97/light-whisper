@@ -220,6 +220,17 @@ pub async fn retry_profile_save(state: tauri::State<'_, AppState>) -> Result<(),
 }
 
 #[tauri::command]
+pub async fn set_local_number_formatting(
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    profile_service::update_profile_and_schedule(state.inner(), |profile| {
+        profile.local_number_formatting = enabled;
+    });
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn set_autostart_minimized(
     state: tauri::State<'_, AppState>,
     enabled: bool,

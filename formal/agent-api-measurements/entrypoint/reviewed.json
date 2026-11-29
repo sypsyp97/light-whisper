@@ -8,7 +8,7 @@
     "src-tauri/src/agent_api/controller.rs": "46f5a457464422f9117e01a8d9679578ef4ae433e17dc5b0616c7f77c2cefb7f",
     "src-tauri/src/agent_api/host.rs": "7d9e4f79835117d4ef28c1064aa5820678f44cd1a9b03b7d74ad4efbdf28bd4c",
     "src-tauri/src/agent_api/mod.rs": "b1e7048f949951f341179918c36fe732ab80c9079a963050c282911eb986a9bf",
-    "src-tauri/src/lib.rs": "6be5037b0b08894a4b0bcd2e87d95cbd719de201bfaa1c148349f1197b541085",
+    "src-tauri/src/lib.rs": "77f72736c6b881e0c05435dac88fef2cac0d60cabb6c4aa77ee8e88c21a3e9ab",
     "src-tauri/src/commands/funasr.rs": "2aeaf87634db346bfdd59cfc5cea57226bf199d29a58ecd9bf9f59053115bd21",
     "src-tauri/src/services/funasr_service.rs": "425922bc3adeea970cbc8cbf8cd2d6abacbc1afa3f52f339c89bbb2a68c4ab94",
     "src-tauri/src/services/funasr_service/protocol.rs": "56b564c3bfb772d35f5cb99737a28923bd83ff3df58ced45c4fc7c2f9d4f3b7d",
@@ -23,7 +23,7 @@
     "formal/agent-api-measurements/native_measurement.rs": "1d9ae04914f979aaf150082dd374cb83430949e3424207d0760a4d558bac514b",
     "formal/agent-api-measurements/prepare.py": "1d02f9472f7bc7d2d0476e4ae1c376b41ae9013b23cedd5b21230ef59bea3bc7",
     "formal/agent-api-measurements/profile_flush.py": "c4cfdd292343bf2ec22361125c9e91becb219c03bec84a57267d5615a46bd672",
-    "formal/agent-api-measurements/cohort.json": "e95bb113951c27ce97be9e81d801af45e8f55169ed6851d05733abc660bf43e6"
+    "formal/agent-api-measurements/cohort.json": "e0d32d8e070c2654ca1159c3204be40392de4b34f50325cb802f9dcb54b40381"
   },
   "variants": [
     {
@@ -44,7 +44,7 @@
       "line": 16,
       "before": "    if std::env::args().any(|argument| argument == \"--agent-host\")",
       "after": "    if std::env::args().any(|argument| argument != /* ~ changed by cargo-mutants ~ */ \"--agent-host\")",
-      "sha256": "644a7587fcf6191a2410b83c07c3ed75c0a00909b802068c3b0af0200ac300ba"
+      "sha256": "9cd1ab2c926f9e70c1759b319207961df2a81702eb266f43e420f748e2fd89c4"
     },
     {
       "key": "final-host-inverse",
@@ -64,7 +64,7 @@
       "line": 29,
       "before": "    if std::env::args().any(|argument| argument == \"--agent-host\") {",
       "after": "    if std::env::args().any(|argument| argument != /* ~ changed by cargo-mutants ~ */ \"--agent-host\") {",
-      "sha256": "1565eab8e19141c5865d8550b95a102a1c95d3de45e240977b6f5e97a1449dfb"
+      "sha256": "aa8d6ce48f7864f7eada0daf19993a1c3210b36f65123f24bb3c50cc660f1024"
     }
   ]
 }
