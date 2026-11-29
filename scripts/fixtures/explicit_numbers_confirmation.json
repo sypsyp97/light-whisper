@@ -1,0 +1,266 @@
+[
+  {
+    "id": "confirmation-001",
+    "segments": [
+      "签字之前，请把这份清单从头念一遍。"
+    ]
+  },
+  {
+    "id": "confirmation-002",
+    "segments": [
+      "消防员冲同伴点了一下头，转身进了楼梯间。"
+    ]
+  },
+  {
+    "id": "confirmation-003",
+    "segments": [
+      "我想借一本地图册，旧版也可以。"
+    ]
+  },
+  {
+    "id": "confirmation-004",
+    "segments": [
+      "摄影师让我把椅子向左挪一点，别挡住窗。"
+    ]
+  },
+  {
+    "id": "confirmation-005",
+    "segments": [
+      "技术员找了半天，才发现盒盖底下压着一枚针。"
+    ]
+  },
+  {
+    "id": "confirmation-006",
+    "segments": [
+      "请帮客人倒一杯温水，茶叶暂时不用加。"
+    ]
+  },
+  {
+    "id": "confirmation-007",
+    "segments": [
+      "快递到了记得喊我一声，我去门卫室取。"
+    ]
+  },
+  {
+    "id": "confirmation-008",
+    "segments": [
+      "维修日志说零部件要分开放，螺丝有专用盒。"
+    ]
+  },
+  {
+    "id": "confirmation-009",
+    "segments": [
+      "早班领队嘱咐大家动作轻一点，走廊里还有人在休息。"
+    ]
+  },
+  {
+    "id": "confirmation-010",
+    "segments": [
+      "工匠拿出一把卷尺，量完以后又放回了口袋。"
+    ]
+  },
+  {
+    "id": "confirmation-011",
+    "segments": [
+      "把这段话念慢一点，字幕员还没记完。"
+    ]
+  },
+  {
+    "id": "confirmation-012",
+    "segments": [
+      "返程路上顺带捎一盒茶，给值班的同事。"
+    ]
+  },
+  {
+    "id": "confirmation-013",
+    "segments": [
+      "一连好几天都在下雨，码头上没什么人。"
+    ]
+  },
+  {
+    "id": "confirmation-014",
+    "segments": [
+      "传真机上的零售价格要更新，批发价下个月再议。"
+    ]
+  },
+  {
+    "id": "confirmation-015",
+    "segments": [
+      "胡同口新开了一家面馆，菜单写得很有趣。"
+    ]
+  },
+  {
+    "id": "confirmation-016",
+    "segments": [
+      "树冠底下站着一排学生，老师正在发练习册。"
+    ]
+  },
+  {
+    "id": "confirmation-017",
+    "segments": [
+      "访客预约在清晨",
+      [
+        "hour",
+        "六",
+        "6"
+      ],
+      "点，保安提前开了侧门。"
+    ]
+  },
+  {
+    "id": "confirmation-018",
+    "segments": [
+      "喷淋控制器在",
+      [
+        "clock",
+        "四点零六分",
+        "4:06"
+      ],
+      "响了，原因还要排查。"
+    ]
+  },
+  {
+    "id": "confirmation-019",
+    "segments": [
+      "封存单标着",
+      [
+        "quantity",
+        "五百零一",
+        "501"
+      ],
+      "个样件，抽检报告还在路上。"
+    ]
+  },
+  {
+    "id": "confirmation-020",
+    "segments": [
+      "这个月后台多出",
+      [
+        "quantity",
+        "一万三千",
+        "13000"
+      ],
+      "个申请，需要安排人手。"
+    ]
+  },
+  {
+    "id": "confirmation-021",
+    "segments": [
+      "术科的最终评分是",
+      [
+        "decimal",
+        "九点二",
+        "9.2"
+      ],
+      "分，考生已经签字。"
+    ]
+  },
+  {
+    "id": "confirmation-022",
+    "segments": [
+      "晴天时这件装备重 ",
+      [
+        "decimal",
+        "一点三",
+        "1.3"
+      ],
+      " KG，浸水后会更重。"
+    ]
+  },
+  {
+    "id": "confirmation-023",
+    "segments": [
+      "台账上列出",
+      [
+        "quantity",
+        "三百一十六",
+        "316"
+      ],
+      "个批次，有几行还留着铅笔字。"
+    ]
+  },
+  {
+    "id": "confirmation-024",
+    "segments": [
+      "答对附加题能拿",
+      [
+        "score",
+        "十五",
+        "15"
+      ],
+      "分，申请复核请另填表。"
+    ]
+  },
+  {
+    "id": "confirmation-025",
+    "segments": [
+      "快到",
+      [
+        "clock",
+        "两点四十分",
+        "2:40"
+      ],
+      "的时候，水表终于停止转动。"
+    ]
+  },
+  {
+    "id": "confirmation-026",
+    "segments": [
+      "今天引进了苹果",
+      [
+        "model",
+        "十五",
+        "15"
+      ],
+      " Pro Max 做拍摄对照，试片已归档。"
+    ]
+  },
+  {
+    "id": "confirmation-027",
+    "segments": [
+      "核销时只剩",
+      [
+        "quantity",
+        "八",
+        "8"
+      ],
+      "个席位，工作人员给我递了一张说明。"
+    ]
+  },
+  {
+    "id": "confirmation-028",
+    "segments": [
+      "布展从早上",
+      [
+        "hour",
+        "五",
+        "5"
+      ],
+      "点开始，我们得提前借一辆推车。"
+    ]
+  },
+  {
+    "id": "confirmation-029",
+    "segments": [
+      "还欠",
+      [
+        "quantity",
+        "二百零七",
+        "207"
+      ],
+      "个配件，麻烦仓库重新打印一张订单。"
+    ]
+  },
+  {
+    "id": "confirmation-030",
+    "segments": [
+      "物流单记录了 ",
+      [
+        "decimal",
+        "三点九",
+        "3.9"
+      ],
+      " KG，收货人想再称一遍。"
+    ]
+  }
+]

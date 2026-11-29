@@ -1,0 +1,377 @@
+{
+  "seed": 39627,
+  "torch": "2.11.0+cu128",
+  "python": "3.13.2",
+  "reference_sha256": "c80337f36caba6e3231033ff9c6c771c9b31244b9ea8402e358c90d45f126f26",
+  "asr_augmented": true,
+  "external_augmented": true,
+  "source_sha256": {
+    "train.py": "31468aad2b04df5313deff9f55f31f45029556c5d980289260d6a0302ab70d09",
+    "corpus.py": "349a0bfab5e79347a66bb83bae3e4e42122d90b07cffde894c8175e16a05729c",
+    "precision_corpus.py": "88a55f7d73c4944de006a510ea8db794f25b7723f41bb86abe6304c2869e8ff2",
+    "annotated.jsonl": "1575904586d124f2246f3a5b1ece0c8d84b49d9d95b0b5a6d3ff152f29c500b0",
+    "asr_training.jsonl": "77a0e886d690b177933c261c58a06d0af2a86a2380b1035a0aeab173cdf3bfd8",
+    "precision_external.jsonl": "86617bd369f8c9a5ffbbe935ee2924cdaf5edad1b484b031a998e803a52cd1d2"
+  },
+  "epochs": 7,
+  "best_epoch": 3,
+  "parameters": 270579,
+  "corpus_counts": {
+    "train": {
+      "0": 19588,
+      "1": 33773,
+      "2": 15625
+    },
+    "cal": {
+      "0": 847,
+      "1": 1730,
+      "2": 810
+    },
+    "dev": {
+      "0": 1111,
+      "1": 2050,
+      "2": 841
+    }
+  },
+  "corpus_sha256": {
+    "train": "0d3dc5b136f1ac7e47c97cabedf23120bebcb728358b2be6b7e2b008053360e4",
+    "cal": "f0f601de1f0be3e8bcd2984395cf434bf5e364b9450fe8357f7903fe926b5192",
+    "dev": "927e9f6fabb6c577a48030a51e019ea8062fedd21d86fd40f00af1f1fa1e1e63"
+  },
+  "bundle_sha256": "db5f3531a6f2f7eb6b514bdde362945faf2798b29b68cc2edb1c87c0dd3fa3a8",
+  "bundle_bytes": 270635,
+  "chosen": "retrained",
+  "keep_margin": 4.75,
+  "rival_edit_margin": 2.5,
+  "original_calibrated_margins": [
+    7.0,
+    3.75
+  ],
+  "retrained_calibrated_margins": [
+    4.75,
+    2.5
+  ],
+  "calibration": {
+    "confusion": [
+      [
+        846,
+        1,
+        0
+      ],
+      [
+        177,
+        1553,
+        0
+      ],
+      [
+        43,
+        1,
+        766
+      ]
+    ],
+    "weighted_cost": 260,
+    "correct_edits": 2319,
+    "wrong_edits": 2,
+    "missed_edits": 220,
+    "emitted_edits": 2321,
+    "edit_precision": 0.999138302455838,
+    "edit_coverage": 0.6852671981104222,
+    "accuracy": 0.9344552755355835,
+    "correct_numeric_action_recall": 0.912992125984252,
+    "lexical_false_positive_rate": 0.0011806375442739079
+  },
+  "calibration_comparison": {
+    "deployed_v1": {
+      "confusion": [
+        [
+          747,
+          92,
+          8
+        ],
+        [
+          97,
+          1632,
+          1
+        ],
+        [
+          10,
+          30,
+          770
+        ]
+      ],
+      "weighted_cost": 2727,
+      "correct_edits": 2402,
+      "wrong_edits": 131,
+      "missed_edits": 107,
+      "emitted_edits": 2533,
+      "edit_precision": 0.9482826687722069,
+      "edit_coverage": 0.7478594626513139,
+      "accuracy": 0.9297313094139099,
+      "correct_numeric_action_recall": 0.9456692913385827,
+      "lexical_false_positive_rate": 0.1180637544273908
+    },
+    "unchanged_weights_selective": {
+      "confusion": [
+        [
+          829,
+          18,
+          0
+        ],
+        [
+          516,
+          1214,
+          0
+        ],
+        [
+          262,
+          5,
+          543
+        ]
+      ],
+      "weighted_cost": 1238,
+      "correct_edits": 1757,
+      "wrong_edits": 23,
+      "missed_edits": 778,
+      "emitted_edits": 1780,
+      "edit_precision": 0.9870786516853932,
+      "edit_coverage": 0.5255388249188072,
+      "accuracy": 0.7635075449943542,
+      "correct_numeric_action_recall": 0.6917322834645669,
+      "lexical_false_positive_rate": 0.021251475796930343
+    },
+    "retrained_selective": {
+      "confusion": [
+        [
+          846,
+          1,
+          0
+        ],
+        [
+          177,
+          1553,
+          0
+        ],
+        [
+          43,
+          1,
+          766
+        ]
+      ],
+      "weighted_cost": 260,
+      "correct_edits": 2319,
+      "wrong_edits": 2,
+      "missed_edits": 220,
+      "emitted_edits": 2321,
+      "edit_precision": 0.999138302455838,
+      "edit_coverage": 0.6852671981104222,
+      "accuracy": 0.9344552755355835,
+      "correct_numeric_action_recall": 0.912992125984252,
+      "lexical_false_positive_rate": 0.0011806375442739079
+    }
+  },
+  "dev": {
+    "confusion": [
+      [
+        1105,
+        6,
+        0
+      ],
+      [
+        117,
+        1933,
+        0
+      ],
+      [
+        69,
+        15,
+        757
+      ]
+    ],
+    "weighted_cost": 606,
+    "correct_edits": 2690,
+    "wrong_edits": 21,
+    "missed_edits": 186,
+    "emitted_edits": 2711,
+    "edit_precision": 0.9922537808926596,
+    "edit_coverage": 0.6774112943528235,
+    "accuracy": 0.9482758641242981,
+    "correct_numeric_action_recall": 0.9304738844690419,
+    "lexical_false_positive_rate": 0.0054005400540054005
+  },
+  "dev_comparison": {
+    "deployed_v1": {
+      "confusion": [
+        [
+          995,
+          113,
+          3
+        ],
+        [
+          58,
+          1991,
+          1
+        ],
+        [
+          33,
+          29,
+          779
+        ]
+      ],
+      "weighted_cost": 3011,
+      "correct_edits": 2770,
+      "wrong_edits": 146,
+      "missed_edits": 91,
+      "emitted_edits": 2916,
+      "edit_precision": 0.9499314128943759,
+      "edit_coverage": 0.7286356821589205,
+      "accuracy": 0.9407796263694763,
+      "correct_numeric_action_recall": 0.9581459702525078,
+      "lexical_false_positive_rate": 0.10441044104410441
+    },
+    "unchanged_weights_selective": {
+      "confusion": [
+        [
+          1100,
+          11,
+          0
+        ],
+        [
+          495,
+          1555,
+          0
+        ],
+        [
+          329,
+          6,
+          506
+        ]
+      ],
+      "weighted_cost": 1164,
+      "correct_edits": 2061,
+      "wrong_edits": 17,
+      "missed_edits": 824,
+      "emitted_edits": 2078,
+      "edit_precision": 0.9918190567853705,
+      "edit_coverage": 0.519240379810095,
+      "accuracy": 0.7898550629615784,
+      "correct_numeric_action_recall": 0.712902109996541,
+      "lexical_false_positive_rate": 0.009900990099009901
+    },
+    "retrained_selective": {
+      "confusion": [
+        [
+          1105,
+          6,
+          0
+        ],
+        [
+          117,
+          1933,
+          0
+        ],
+        [
+          69,
+          15,
+          757
+        ]
+      ],
+      "weighted_cost": 606,
+      "correct_edits": 2690,
+      "wrong_edits": 21,
+      "missed_edits": 186,
+      "emitted_edits": 2711,
+      "edit_precision": 0.9922537808926596,
+      "edit_coverage": 0.6774112943528235,
+      "accuracy": 0.9482758641242981,
+      "correct_numeric_action_recall": 0.9304738844690419,
+      "lexical_false_positive_rate": 0.0054005400540054005
+    }
+  },
+  "without_rival_margin": {
+    "confusion": [
+      [
+        1105,
+        6,
+        0
+      ],
+      [
+        113,
+        1937,
+        0
+      ],
+      [
+        52,
+        21,
+        768
+      ]
+    ],
+    "weighted_cost": 705,
+    "correct_edits": 2705,
+    "wrong_edits": 27,
+    "missed_edits": 165,
+    "emitted_edits": 2732,
+    "edit_precision": 0.9901171303074671,
+    "edit_coverage": 0.6826586706646677,
+    "accuracy": 0.952023983001709,
+    "correct_numeric_action_recall": 0.9356624005534417,
+    "lexical_false_positive_rate": 0.0054005400540054005
+  },
+  "zero_weights": {
+    "confusion": [
+      [
+        1111,
+        0,
+        0
+      ],
+      [
+        2050,
+        0,
+        0
+      ],
+      [
+        841,
+        0,
+        0
+      ]
+    ],
+    "weighted_cost": 2891,
+    "correct_edits": 0,
+    "wrong_edits": 0,
+    "missed_edits": 2891,
+    "emitted_edits": 0,
+    "edit_precision": null,
+    "edit_coverage": 0.0,
+    "accuracy": 0.2776111960411072,
+    "correct_numeric_action_recall": 0.0,
+    "lexical_false_positive_rate": 0.0
+  },
+  "swapped_number_time_heads": {
+    "confusion": [
+      [
+        1105,
+        0,
+        6
+      ],
+      [
+        117,
+        0,
+        1933
+      ],
+      [
+        69,
+        757,
+        15
+      ]
+    ],
+    "weighted_cost": 54106,
+    "correct_edits": 15,
+    "wrong_edits": 2696,
+    "missed_edits": 186,
+    "emitted_edits": 2711,
+    "edit_precision": 0.005533013648100332,
+    "edit_coverage": 0.6774112943528235,
+    "accuracy": 0.27986007928848267,
+    "correct_numeric_action_recall": 0.005188516084399862,
+    "lexical_false_positive_rate": 0.0054005400540054005
+  }
+}

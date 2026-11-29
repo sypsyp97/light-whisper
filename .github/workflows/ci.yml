@@ -62,6 +62,17 @@ jobs:
             --lean "$RUNNER_TEMP/lean-4.34.1-linux/bin/lean" \
             --logs "$RUNNER_TEMP/formal-results"
 
+      - name: Verify explicit number span invariants
+        working-directory: formal/explicit-numbers
+        shell: bash
+        run: |
+          java -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -workers 1 -config none.cfg ExplicitNumbers.tla
+          for cfg in rewrite split miss time again leak; do
+            status=0
+            java -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -workers 1 -config "$cfg.cfg" ExplicitNumbers.tla || status=$?
+            test "$status" -eq 12
+          done
+
       - name: Upload formal evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -437,6 +448,29 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
           services::qwen_hotword_service::tests::hotword_correction_p95_stays_below_one_millisecond --
           --exact --nocapture --test-threads=1
+
+      - name: Score constructed dictation numbers with the native formatter
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -X utf8 scripts/check_dictation_numbers.py --synthetic
+          python -X utf8 scripts/check_dictation_numbers.py --fixture scripts/fixtures/explicit_numbers_clock_context.json
+
+      - name: Guard precision and recall on Mandarin dictation
+        run: >-
+          python -X utf8 scripts/check_dictation_numbers.py
+          --fixture scripts/fixtures/explicit_numbers_precision.json
+          --min-hits 68 --max-false-edits 2
+
+      - name: Report natural sentence accuracy and false edits
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -X utf8 -m unittest discover -s scripts -p test_evaluate_dictation_numbers.py
+          foreach ($fixture in Get-ChildItem scripts/fixtures/explicit_numbers*.json) {
+            Write-Output $fixture.Name
+            python -X utf8 scripts/check_dictation_numbers.py --fixture $fixture.FullName --report-only
+          }
 
       - name: Verify tracked files are unchanged
         run: git diff --exit-code
