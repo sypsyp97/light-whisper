@@ -20,6 +20,14 @@ Qwen3-ASR runs through the shared audio.cpp runtime described below.
 Model files are downloaded separately and
 remain subject to the terms published by their respective upstream providers.
 
+## Local number formatting
+
+The optional [Light Whisper ITN weights](https://huggingface.co/yipengsun/light-whisper-itn)
+are derived from [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) and
+distributed separately under Apache-2.0. The optional formatter runs through
+the Windows CPU build of [llama.cpp](https://github.com/ggml-org/llama.cpp),
+whose MIT license is bundled with the runtime.
+
 Package-manager dependencies may carry additional licenses. Their inclusion in
 the source tree, native engine, or application bundle does not change those
 licenses.

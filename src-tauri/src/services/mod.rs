@@ -13,11 +13,36 @@ pub mod jev_service;
 pub mod jev_tasks;
 pub mod llm_client;
 pub mod llm_provider;
+pub(crate) mod local_itn;
+mod local_itn_guard;
+#[cfg(test)]
+mod local_itn_guard_tests;
+mod local_itn_identifiers;
+mod local_itn_model;
+#[cfg(test)]
+mod local_itn_model_tests;
+#[cfg(test)]
+mod local_itn_r2_tests;
+#[cfg(test)]
+mod local_itn_tests;
 pub mod model_connection;
 mod number_format;
 #[cfg(test)]
 mod number_format_tests;
 
+pub(crate) async fn prepare_local_dictation<'a>(
+    app: &tauri::AppHandle,
+    state: &crate::state::AppState,
+    text: &'a str,
+    enabled: bool,
+) -> std::borrow::Cow<'a, str> {
+    use tauri::Manager;
+
+    let resources = enabled.then(|| app.path().resource_dir().ok()).flatten();
+    local_itn::prepare(&state.local_itn, resources.as_deref(), text, enabled).await
+}
+
+#[cfg(test)]
 pub(crate) fn prepare_dictation_text(text: &str, enabled: bool) -> std::borrow::Cow<'_, str> {
     if enabled {
         number_format::format_numbers(text).into()

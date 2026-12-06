@@ -194,7 +194,9 @@ async fn reprocess_stored_history(
             profile.local_number_formatting,
         )
     });
-    let prepared = crate::services::prepare_dictation_text(&original_text, format_numbers);
+    let prepared =
+        crate::services::prepare_local_dictation(app_handle, state, &original_text, format_numbers)
+            .await;
     let app_context = foreground::prompt_context_from_parts(process_name, window_title);
     let polish_started = Instant::now();
     let polish_outcome = ai_polish_service::polish_text_with_overrides_detailed(

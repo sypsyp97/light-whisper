@@ -96,6 +96,59 @@ The NSIS installer is written to `src-tauri/target/release/bundle/nsis/`.
 Installation registers `light-whisper` on the current user's PATH. Open a new
 terminal after installation to use the command.
 
+### Windows installer with local Chinese ITN
+
+The **Local number formatting** setting uses the same formatter for live
+dictation and history reprocessing. With the ITN assets installed, the desktop
+uses Qwen3-0.6B via the Windows CPU build of llama.cpp. It checks each
+proposed rewrite against the original transcript and falls back to the built-in
+scanner when inference is unavailable, too slow, or produces an unsupported
+edit. The process is started on demand and stopped when the desktop exits.
+
+R2 recognizes explicit device names and software versions before checking
+edits, including Chinese, English, and German number readings inside those
+identifiers. Dotted code identifiers, paths, URLs and written package names
+retain their original spelling. The training corpus can be rebuilt with
+`scripts/itn_sft/identifier_replay.py` using the previous training archive and
+the paths of the held-out sets. The generator reports the corpus hash and
+excludes normalized matches to frozen sources and references.
+
+Stage the Windows x64 CPU server from [llama.cpp b8024](https://github.com/ggml-org/llama.cpp/releases/tag/b8024),
+its required DLLs and MIT license, and the published model's system prompt.
+The release build uses commit `0644baefde6afc8d2fee8d0ce7770b6485aa4c06`
+with clang-cl and Ninja. Set `GGML_NATIVE=OFF`, `GGML_OPENMP=OFF`,
+`GGML_BACKEND_DL=ON`, and `GGML_CPU_ALL_VARIANTS=ON`. Map both source and
+build paths with `/clang:-ffile-prefix-map`. For Clang 19, pass
+`/clang:-mavxvnni` to the Alder Lake variant. Run the installer privacy check
+before publishing.
+The following overlay includes the runtime and prompt while keeping all model
+weights out of the bundle:
+
+```powershell
+$stage = 'build/itn-runtime'
+$resources = @{}
+$names = 'llama-server.exe', 'llama.cpp-LICENSE.txt', 'system_prompt.txt'
+foreach ($name in $names) {
+    if (-not (Test-Path -LiteralPath (Join-Path $stage $name) -PathType Leaf)) {
+        throw "Missing ITN runtime file: $name"
+    }
+}
+$dlls = Get-ChildItem -LiteralPath $stage -Filter '*.dll' -File
+foreach ($name in ($names + $dlls.Name)) {
+    $resources["../$stage/$name"] = "resources/itn/$name"
+}
+$config = 'build/tauri.itn.json'
+@{ bundle = @{ resources = $resources } } |
+    ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 $config
+pnpm tauri build --config (Resolve-Path $config).Path
+```
+
+The [ITN model repository](https://huggingface.co/yipengsun/light-whisper-itn)
+hosts the GGUF, prompt, and license. The desktop client pins the revision,
+size, and SHA-256 in `local_itn.rs`. Settings starts a download only on request
+and publishes the verified file to the app data directory. Offline dictation
+uses the local model when available and falls back to local rules otherwise.
+
 To prefetch a model from a source checkout, run the reference downloader:
 
 ```bash

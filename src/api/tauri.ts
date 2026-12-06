@@ -219,6 +219,10 @@ export function setLocalNumberFormatting(enabled: boolean): Promise<void> {
   return invokeCommand<void>("set_local_number_formatting", { enabled });
 }
 
+export function localNumberModel(download: boolean): Promise<boolean | null> {
+  return invokeCommand<boolean | null>("local_number_model", { download });
+}
+
 export function setSoundEnabled(enabled: boolean): Promise<void> {
   return invokeCommand<void>("set_sound_enabled", { enabled });
 }

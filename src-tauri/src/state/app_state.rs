@@ -563,6 +563,7 @@ pub struct AppState {
     pub profile: ProfileState,
     pub ui: UiState,
     pub http_client: reqwest::Client,
+    pub(crate) local_itn: crate::services::local_itn::LocalItn,
 }
 
 impl Default for AppState {
@@ -572,6 +573,7 @@ impl Default for AppState {
             recording: Default::default(),
             profile: Default::default(),
             ui: Default::default(),
+            local_itn: Default::default(),
             http_client: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(3))
                 .redirect(reqwest::redirect::Policy::none())

@@ -484,6 +484,9 @@
       "recording",
       "transport"
     ],
+    "commands::profile::local_number_model": [
+      "local-number-model"
+    ],
     "commands::profile::set_local_number_formatting": [
       "profile-save",
       "ui-preferences",
@@ -2538,6 +2541,31 @@
       ],
       "assumptions": "Thresholds 1/2/3 and cutoff 4 preserve production ordering without a fixed samples-per-unit ratio. Each capture step adds one or two units, up to ten, with an eight-unit window. One live job and nonempty publications are modelled. Launch abstracts replacement of a queued snapshot in _submit or a prepared snapshot when the next preparation completes. The model omits overlapping jobs, suppression and thread scheduling. The base-class finish rule reuses published text covering the capture inside the window. The pipeline can also reuse an exact in-flight job, exercised by test_qwen_pipeline.py#test_feed_acknowledges_during_native_and_only_latest_pending_runs. Five safety controls cover stale publication, incomplete or out-of-window finish reuse, frozen thresholds and lagged threshold decisions. The separate witness requires a new queued job to identify the earlier job it replaced. These finite checks do not establish runtime latency."
     },
+    "local-number-model": {
+      "obligation": "Only a complete verified model is published to the ITN cache. Transfer failure or cancellation preserves an existing destination and releases staging. An explicit request can retry.",
+      "models": {
+        "HubDownload": [
+          "Start",
+          "Verify",
+          "Abort",
+          "Publish",
+          "Retry",
+          "VerifiedPublish",
+          "NoOrphan",
+          "Progress"
+        ]
+      },
+      "implementation": [
+        "src-tauri/src/commands/profile.rs#fn local_number_model(",
+        "src-tauri/src/services/local_itn.rs#fn model_status(",
+        "src-tauri/src/services/local_itn_model.rs#fn download_verified("
+      ],
+      "evidence": [
+        "src-tauri/src/services/local_itn_model_tests.rs",
+        "src/pages/__tests__/SettingsPageProviderDiscovery.test.tsx#SettingsPage local number formatting"
+      ],
+      "assumptions": "One serialized UI transfer, at most two attempts and an absent or pre-existing destination. Verify abstracts the length and SHA-256 checks. Ready-to-abort represents persistence failure, since digest validation and replacement have no intervening await. The HTTP client bounds wait time. Filesystem crashes and external writes to the app data directory are outside the model."
+    },
     "local-number-formatting": {
       "obligation": "Final dictation and history reprocessing prepare opted-in ASR text before optional AI polish. Live dictation keeps the prepared text on cancellation or error. Formatting alone leaves AI polish attribution false.",
       "models": {
@@ -2547,9 +2575,9 @@
         ]
       },
       "implementation": [
-        "src-tauri/src/services/mod.rs#fn prepare_dictation_text(",
+        "src-tauri/src/services/mod.rs#fn prepare_local_dictation<",
         "src-tauri/src/services/audio_service/finalize.rs#let polished = text != prepared",
-        "src-tauri/src/commands/history.rs#prepare_dictation_text("
+        "src-tauri/src/commands/history.rs#prepare_local_dictation("
       ],
       "evidence": [
         "src-tauri/tests/local_number_formatting_routes.rs",
@@ -2561,6 +2589,9 @@
     }
   },
   "runs": {
+    "HubDownload": [
+      "HubDownload.cfg"
+    ],
     "CudaArchitectureSelection": [
       "CudaArchitectureSelection.cfg"
     ],
@@ -3104,6 +3135,31 @@
     ]
   },
   "negative": [
+    {
+      "name": "local-number-model-unverified-publish",
+      "model": "HubDownload",
+      "config": "HubDownloadUnverified.cfg",
+      "invariant": "VerifiedPublish"
+    },
+    {
+      "name": "local-number-model-orphan",
+      "model": "HubDownload",
+      "config": "HubDownloadOrphan.cfg",
+      "invariant": "NoOrphan"
+    },
+    {
+      "name": "local-number-model-stalled",
+      "model": "HubDownload",
+      "config": "HubDownloadStalled.cfg",
+      "property": "Progress"
+    },
+    {
+      "name": "local-number-model-retry-witness",
+      "model": "HubDownload",
+      "config": "HubDownloadRetryWitness.cfg",
+      "invariant": "NoRetriedSuccess",
+      "purpose": "Reachability witness for successful publication after a failed transfer."
+    },
     {
       "name": "r2t2-final-unpadded",
       "model": "R2T2FinalAcousticWindow",
@@ -4669,6 +4725,7 @@
     "commands::jev::get_jev_api_key": "src-tauri/src/commands/jev.rs#fn get_jev_api_key(",
     "commands::jev::set_jev_api_key": "src-tauri/src/commands/jev.rs#fn set_jev_api_key(",
     "commands::profile::get_user_profile": "src-tauri/src/commands/profile.rs#fn get_user_profile(",
+    "commands::profile::local_number_model": "src-tauri/src/commands/profile.rs#fn local_number_model(",
     "commands::profile::set_autostart_minimized": "src-tauri/src/commands/profile.rs#fn set_autostart_minimized(",
     "commands::profile::set_history_settings": "src-tauri/src/commands/profile.rs#fn set_history_settings(",
     "commands::profile::set_app_profile_rules": "src-tauri/src/commands/profile.rs#fn set_app_profile_rules(",

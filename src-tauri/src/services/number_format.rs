@@ -6,7 +6,7 @@ use gate::{decide, Action, Form};
 
 // These are complete words in which a numeral has a lexical meaning. Match on the
 // original text so that, for example, 十二生肖 and 十二个生肖摆件 remain distinct.
-const FIXED_WORDS: &[&str] = &[
+pub(super) const FIXED_WORDS: &[&str] = &[
     "一共",
     "一般",
     "一下",
@@ -198,7 +198,7 @@ fn starts_with_counter(right: &str) -> bool {
 
 // A numeral inside a name or a word is not by itself evidence of a count.
 // Require a counter, an explicit numeric slot, or a standalone utterance.
-fn integer_slot(left: &str, right: &str) -> bool {
+pub(super) fn integer_slot(left: &str, right: &str) -> bool {
     let left = left.trim_end();
     let right = right.trim_start();
     let counter = starts_with_counter(right);

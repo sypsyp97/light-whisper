@@ -788,7 +788,13 @@ pub async fn finalize_recording(
                     profile.local_number_formatting,
                 )
             });
-        let prepared = crate::services::prepare_dictation_text(&text, format_numbers);
+        let prepared = crate::services::prepare_local_dictation(
+            &app_handle,
+            state.inner(),
+            &text,
+            format_numbers,
+        )
+        .await;
         let effective_translation_target = translation_override
             .clone()
             .unwrap_or(profile_translation_target);

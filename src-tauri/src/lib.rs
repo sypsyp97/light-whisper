@@ -354,6 +354,7 @@ pub fn run() {
             commands::profile::set_translation_hotkey,
             commands::profile::set_custom_prompt,
             commands::profile::set_local_number_formatting,
+            commands::profile::local_number_model,
             commands::profile::set_polish_structure_level,
             commands::profile::set_openai_fast_mode,
             commands::profile::add_custom_provider,
@@ -396,6 +397,7 @@ pub fn run() {
         .expect("启动轻语 Whisper 时发生错误")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                app.state::<AppState>().local_itn.shutdown();
                 agent_api::shutdown(app);
                 stop_funasr_on_exit(app);
             }

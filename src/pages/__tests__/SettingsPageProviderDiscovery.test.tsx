@@ -47,6 +47,7 @@ const tauriMock = vi.hoisted(() => ({
   removeCorrection: vi.fn(),
   removeCustomProvider: vi.fn(),
   removeHotWord: vi.fn(),
+  localNumberModel: vi.fn(),
   setLocalNumberFormatting: vi.fn(),
   setAiPolishConfig: vi.fn(),
   saveAiPolishApiKey: vi.fn(),
@@ -146,6 +147,8 @@ const labels: Record<string, string> = {
   "settings.baseUrlLabel": "Base URL",
   "settings.defaultModelLabel": "Provider default model",
   "settings.fetching": "Fetching...",
+  "settings.localNumberModelDownload": "Download from Hugging Face",
+  "settings.localNumberModelReady": "Ready",
   "settings.modelNameLabel": "Model name",
   "settings.openAssistantModelList": "Open assistant model list",
   "settings.openModelList": "Open model list",
@@ -2029,6 +2032,53 @@ describe("SettingsPage cached catalog warning visibility", () => {
 
 describe("SettingsPage local number formatting", () => {
   const name = /number.*format|format.*number/i;
+
+  const download = { name: "Download from Hugging Face" };
+
+  it("checks locally when enabled and downloads once on request until ready", async () => {
+    const transfer = deferred<boolean>();
+    tauriMock.localNumberModel.mockImplementation((install: boolean) =>
+      install ? transfer.promise : Promise.resolve(false));
+    await renderSettings();
+    const control = screen.getByRole("switch", { name });
+    expect(screen.queryByRole("button", download)).toBeNull();
+    await act(async () => { fireEvent.click(control); });
+    expect(tauriMock.localNumberModel).toHaveBeenCalledWith(false);
+    expect(tauriMock.localNumberModel).not.toHaveBeenCalledWith(true);
+    const button = await screen.findByRole("button", download);
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(tauriMock.localNumberModel.mock.calls.filter(([install]) => install)).toEqual([[true]]);
+    await act(async () => { transfer.resolve(true); });
+    expect(within(control.closest("section")!).getByText("Ready")).toBeVisible();
+    expect(screen.queryByRole("button", download)).toBeNull();
+  });
+
+  it("allows retry after a rejected transfer and hides the action when switched off", async () => {
+    const transfer = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(true);
+    tauriMock.localNumberModel.mockImplementation((install: boolean) =>
+      install ? transfer() : Promise.resolve(false));
+    await renderSettings({ ...baseProfile, local_number_formatting: true });
+    const control = screen.getByRole("switch", { name });
+    await act(async () => { fireEvent.click(await screen.findByRole("button", download)); });
+    const retry = screen.getByRole("button", download);
+    expect(retry).toBeEnabled();
+    await act(async () => { fireEvent.click(control); });
+    expect(screen.queryByRole("button", download)).toBeNull();
+    await act(async () => { fireEvent.click(control); });
+    await act(async () => { fireEvent.click(await screen.findByRole("button", download)); });
+    expect(transfer).toHaveBeenCalledTimes(2);
+    expect(within(control.closest("section")!).getByText("Ready")).toBeVisible();
+  });
+
+  it("hides the download when the runtime is unavailable", async () => {
+    tauriMock.localNumberModel.mockResolvedValue(null);
+    await renderSettings({ ...baseProfile, local_number_formatting: true });
+    expect(tauriMock.localNumberModel).toHaveBeenCalledWith(false);
+    expect(tauriMock.localNumberModel).not.toHaveBeenCalledWith(true);
+    expect(screen.queryByRole("button", download)).toBeNull();
+  });
 
   it("defaults off for an older profile and saves independently of AI polish", async () => {
     await renderSettings();

@@ -29,6 +29,7 @@ import {
   getScreenVisionApiKey,
   setScreenVisionApiKey,
   setLocalNumberFormatting,
+  localNumberModel,
   setSoundEnabled,
   setTranslationTarget,
   setTranslationHotkey,
@@ -251,7 +252,16 @@ export default function SettingsPage({
   const [profileLoadError, setProfileLoadError] = useState(false);
   const [profileLoadPending, setProfileLoadPending] = useState(false);
   const [numberFormatSaving, setNumberFormatSaving] = useState(false);
+  const [numberModel, setNumberModel] = useState<boolean | "downloading" | null>(null);
+  const numberFormatting = profile?.local_number_formatting ?? false;
   const settingsReady = profile !== null && !profileLoadError;
+
+  useEffect(() => {
+    if (numberFormatting) {
+      void localNumberModel(false)
+        .then(ready => setNumberModel(previous => previous || ready), () => {});
+    }
+  }, [numberFormatting]);
 
 
   const navSections = useMemo(() => [
@@ -2863,11 +2873,11 @@ export default function SettingsPage({
                 role="switch"
                 aria-label={t("settings.localNumberFormatting")}
                 aria-describedby="local-number-format-hint"
-                aria-checked={profile?.local_number_formatting ?? false}
+                aria-checked={numberFormatting}
                 disabled={!settingsReady || numberFormatSaving}
                 className="toggle-switch"
                 onClick={async () => {
-                  const next = !profile?.local_number_formatting;
+                  const next = !numberFormatting;
                   setNumberFormatSaving(true);
                   try {
                     await setLocalNumberFormatting(next);
@@ -2882,6 +2892,29 @@ export default function SettingsPage({
                 <div className="toggle-knob" />
               </button>
             </div>
+            {numberFormatting && numberModel !== null && (
+              <div className="settings-row">
+                <span className="settings-option-desc">1.2 GB</span>
+                {numberModel === true ? (
+                  <span role="status">{t("settings.localNumberModelReady")}</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="theme-btn theme-btn-xs"
+                    disabled={numberModel === "downloading"}
+                    onClick={() => {
+                      setNumberModel("downloading");
+                      void localNumberModel(true).then(setNumberModel, () => {
+                        setNumberModel(false);
+                        toast.error(t("settings.downloadFailed"));
+                      });
+                    }}
+                  >
+                    {t(numberModel === "downloading" ? "common.loading" : "settings.localNumberModelDownload")}
+                  </button>
+                )}
+              </div>
+            )}
             <div className="settings-row" style={{ marginTop: 6 }}>
               <span className="permission-label">{t("settings.recordingSound")}</span>
               <button

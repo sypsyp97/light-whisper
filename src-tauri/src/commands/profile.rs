@@ -231,6 +231,21 @@ pub async fn set_local_number_formatting(
 }
 
 #[tauri::command]
+pub async fn local_number_model(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    download: bool,
+) -> Result<Option<bool>, String> {
+    use tauri::Manager;
+
+    let resources = app
+        .path()
+        .resource_dir()
+        .map_err(|error| error.to_string())?;
+    state.local_itn.model_status(&resources, download).await
+}
+
+#[tauri::command]
 pub async fn set_autostart_minimized(
     state: tauri::State<'_, AppState>,
     enabled: bool,
