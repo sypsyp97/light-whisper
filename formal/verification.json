@@ -2817,6 +2817,13 @@
     ]
   },
   "actions": {
+    "HubDownload": [
+      "Start",
+      "Verify",
+      "Abort",
+      "Publish",
+      "Retry"
+    ],
     "CudaArchitectureSelection": [
       "FirstConfigure",
       "Plan",
