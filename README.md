@@ -59,7 +59,7 @@ AI polish and the assistant can use the same model or different models. Presets 
 
 AI polish, screen context, and assistant web search have **Off**, **On**, and **Auto** modes. In **Auto** mode, a decision model selects when the app does each task. Set the decision model in **Settings → Decision model**.
 
-Search options include provider search when available, Bing, Exa, Tavily, and Google grounding. For some options, an API key is necessary. If search fails, the app shows an error. The assistant can continue without web sources.
+Search options include provider search when available, Bing, Exa, Tavily, Keenable, and Google grounding. For some options, an API key is necessary. If search fails, the app shows an error. The assistant can continue without web sources.
 
 See [connection settings and service defaults](docs/api-defaults.md).
 

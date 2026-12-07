@@ -132,7 +132,7 @@ export interface CorrectionPattern {
 }
 
 
-export type WebSearchProvider = "model_native" | "exa" | "tavily" | "google" | "bing";
+export type WebSearchProvider = "model_native" | "exa" | "tavily" | "google" | "bing" | "keenable";
 
 
 export interface WebSearchConfig {

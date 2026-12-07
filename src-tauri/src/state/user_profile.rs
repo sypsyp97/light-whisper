@@ -394,6 +394,8 @@ pub enum WebSearchProvider {
     Tavily,
 
     Google,
+
+    Keenable,
 }
 
 impl WebSearchProvider {
@@ -402,6 +404,7 @@ impl WebSearchProvider {
             Self::Exa => Some("web-search-exa-key"),
             Self::Tavily => Some("web-search-tavily-key"),
             Self::Google => Some("web-search-google-key"),
+            Self::Keenable => Some("web-search-keenable-key"),
 
             Self::Bing | Self::ModelNative => None,
         }
@@ -414,6 +417,7 @@ impl WebSearchProvider {
             Self::Bing => "bing",
             Self::Tavily => "tavily",
             Self::Google => "google",
+            Self::Keenable => "keenable",
         }
     }
 }
@@ -975,6 +979,11 @@ mod tests {
                 WebSearchProvider::Google,
                 "google",
                 Some("web-search-google-key"),
+            ),
+            (
+                WebSearchProvider::Keenable,
+                "keenable",
+                Some("web-search-keenable-key"),
             ),
         ] {
             assert_eq!(provider.keyring_user(), keyring_user);

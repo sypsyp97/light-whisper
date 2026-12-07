@@ -307,6 +307,104 @@ pub async fn tavily_search(
         .collect())
 }
 
+const KEENABLE_SEARCH_URL: &str = "https://api.keenable.ai/v1/search";
+// Keyless calls go to the IP-rate-limited public endpoint and name the app.
+const KEENABLE_PUBLIC_SEARCH_URL: &str = "https://api.keenable.ai/v1/search/public";
+const KEENABLE_APP_TITLE: &str = "Light-Whisper";
+
+#[derive(Deserialize)]
+struct KeenableResponse {
+    #[serde(default)]
+    results: Vec<KeenableHit>,
+}
+
+#[derive(Deserialize)]
+struct KeenableHit {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    snippet: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    published_at: Option<String>,
+}
+
+fn keenable_endpoint(api_key: &str) -> &'static str {
+    if api_key.trim().is_empty() {
+        KEENABLE_PUBLIC_SEARCH_URL
+    } else {
+        KEENABLE_SEARCH_URL
+    }
+}
+
+fn keenable_request_body(query: &str, max_results: u8) -> serde_json::Value {
+    serde_json::json!({
+        "query": query,
+        "max_results": max_results,
+    })
+}
+
+fn parse_keenable_response(parsed: KeenableResponse) -> Vec<SearchResult> {
+    parsed
+        .results
+        .into_iter()
+        .map(|h| SearchResult {
+            title: h.title,
+            url: h.url,
+            content: if h.snippet.trim().is_empty() {
+                h.description
+            } else {
+                h.snippet
+            },
+            published_date: h.published_at,
+        })
+        .collect()
+}
+
+/// Keenable web search. Works without an API key through the public,
+/// rate-limited endpoint; an optional key uses the keyed endpoint and quota.
+pub async fn keenable_search(
+    http_client: &reqwest::Client,
+    api_key: &str,
+    query: &str,
+    max_results: u8,
+) -> Result<Vec<SearchResult>, String> {
+    let trimmed_api_key = api_key.trim();
+    let mut request = http_client
+        .post(keenable_endpoint(trimmed_api_key))
+        .header("Content-Type", "application/json")
+        .timeout(SEARCH_TIMEOUT);
+    request = if trimmed_api_key.is_empty() {
+        request.header("X-Keenable-Title", KEENABLE_APP_TITLE)
+    } else {
+        request.header("X-API-Key", trimmed_api_key)
+    };
+
+    let resp = request
+        .json(&keenable_request_body(query, max_results))
+        .send()
+        .await
+        .map_err(|error| format!("{}: Keenable 搜索请求失败", search_request_error(&error)))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        return Err(format!(
+            "{}: Keenable API 返回 HTTP {status}",
+            search_http_error(status)
+        ));
+    }
+
+    let parsed: KeenableResponse = resp
+        .json()
+        .await
+        .map_err(|error| format!("{}: Keenable 响应解析失败", search_response_error(&error)))?;
+
+    Ok(parse_keenable_response(parsed))
+}
+
 fn google_grounding_request(query: &str) -> serde_json::Value {
     serde_json::json!({
         "model": GOOGLE_GROUNDING_MODEL,
@@ -816,6 +914,61 @@ pub fn render_search_failure_context() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keenable_uses_public_endpoint_only_without_a_key() {
+        assert_eq!(
+            keenable_endpoint(""),
+            "https://api.keenable.ai/v1/search/public"
+        );
+        assert_eq!(
+            keenable_endpoint("   "),
+            "https://api.keenable.ai/v1/search/public"
+        );
+        assert_eq!(
+            keenable_endpoint("key"),
+            "https://api.keenable.ai/v1/search"
+        );
+        assert_eq!(
+            keenable_request_body("rust async", 5),
+            serde_json::json!({"query": "rust async", "max_results": 5})
+        );
+    }
+
+    #[test]
+    fn keenable_response_maps_snippet_and_published_date() {
+        let parsed: KeenableResponse = serde_json::from_value(serde_json::json!({
+            "query": "rust async",
+            "mode": "pro",
+            "results": [
+                {
+                    "title": "Async in Rust",
+                    "url": "https://rust-lang.github.io/async-book/",
+                    "description": "",
+                    "snippet": "Futures and executors",
+                    "published_at": "2025-01-02T00:00:00Z"
+                },
+                {
+                    "title": "Tokio",
+                    "url": "https://tokio.rs/",
+                    "description": "An asynchronous runtime",
+                    "snippet": ""
+                },
+                {}
+            ]
+        }))
+        .unwrap();
+        let results = parse_keenable_response(parsed);
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].content, "Futures and executors");
+        assert_eq!(
+            results[0].published_date.as_deref(),
+            Some("2025-01-02T00:00:00Z")
+        );
+        assert_eq!(results[1].content, "An asynchronous runtime");
+        assert_eq!(results[1].published_date, None);
+        assert_eq!(results[2].url, "");
+    }
 
     #[test]
     fn parse_exa_block_extracts_fields() {

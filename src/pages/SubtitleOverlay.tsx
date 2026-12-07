@@ -92,7 +92,7 @@ interface AssistantStreamEvent {
   sources?: AssistantSource[];
   googleSearchEntryPoint?: string | null;
   query?: string;
-  searchProvider?: "model_native" | "exa" | "tavily" | "google" | "bing";
+  searchProvider?: "model_native" | "exa" | "tavily" | "google" | "bing" | "keenable";
   elapsedMs?: number;
   searchElapsedMs?: number | null;
   webSearchEnabled?: boolean;
