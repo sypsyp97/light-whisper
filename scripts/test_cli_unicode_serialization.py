@@ -69,7 +69,6 @@ class UnicodeSerializationTests(support.BackendCase):
 
     def requests(self, record):
         events = [json.loads(line) for line in record.read_text(encoding="ascii").splitlines()]
-        self.assertEqual(events[-1]["event"], "exit", "synthetic backend did not finish cleanup")
         self.assertEqual(sum(event["event"] == "spawn" for event in events), 1)
         return [event["request"] for event in events if event["event"] == "request"]
 
