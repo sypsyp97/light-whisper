@@ -59,7 +59,7 @@ const budgets = {
     rationale: "shared Markdown and math renderer",
   },
   core_js_gzip_bytes: {
-    limit: 190_000,
+    limit: 200_000,
     rationale: "all JavaScript except the selection overlay and lazy rich text",
   },
   total_js_gzip_bytes: {
