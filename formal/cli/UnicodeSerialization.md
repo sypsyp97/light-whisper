@@ -83,7 +83,7 @@ assembled GREEN, actual TLC runs, measured coverage and source mutation receipts
 ## Current target-specific admission
 
 At reviewed CLI SHA256
-`4aa9ded0d5a0ea5b9fc1f65a53cfd4a0ff62a300068be23e1a3effae1c3b0dee`,
+`db2655d9beecc41de1b20338cb44c6af64dae72701d833b5459639d0cc55d9b7`,
 `EngineClient` is AST-identical to the preceding reviewed source. Direct-client
 and independent-engine requests retain escaped unpaired-surrogate preservation.
 The installed-command update changes only `app_path`; it does not change this

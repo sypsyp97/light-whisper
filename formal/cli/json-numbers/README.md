@@ -109,9 +109,8 @@ new scalar/size failures instead take the existing recoverable caller-error
 branch before startup/action response processing. [DesktopAdmission](../DesktopAdmission.md)
 owns that separate guard; see [companion correspondence](../README.md#desktop-admission-source-correspondence).
 The maintained runner now pins the current raw CLI bytes:
-`4aa9ded0d5a0ea5b9fc1f65a53cfd4a0ff62a300068be23e1a3effae1c3b0dee`.
-Only `app_path` and `CLEANUP_GRACE` (0.25 s to 1.0 s, which only extends the
-graceful backend exit wait) change from the admission review. Numeric validation, the
+`db2655d9beecc41de1b20338cb44c6af64dae72701d833b5459639d0cc55d9b7`.
+Only `app_path` changes from the admission review. Numeric validation, the
 client, callers and cleanup remain AST-identical. Installed-command discovery
 belongs to the [command-entry contract](../../cli-command-entry/README.md).
 Advancing the runner pin follows this source review and supplies no new TLC

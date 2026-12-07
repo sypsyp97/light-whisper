@@ -64,7 +64,7 @@ against the accepted artifacts; the current admission mapping is recorded below.
 ## Current desktop admission boundary
 
 At reviewed CLI SHA256
-`4aa9ded0d5a0ea5b9fc1f65a53cfd4a0ff62a300068be23e1a3effae1c3b0dee`,
+`db2655d9beecc41de1b20338cb44c6af64dae72701d833b5459639d0cc55d9b7`,
 app payloads pass `validate_desktop_request` before acquisition or dispatch.
 Installed-command discovery changes only `app_path`; these admission call paths
 are unchanged. The [command-entry contract](../cli-command-entry/README.md)
