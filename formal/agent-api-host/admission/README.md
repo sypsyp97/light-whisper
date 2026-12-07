@@ -15,7 +15,10 @@ that suite passed 26 cases plus two ignored native fixtures. Those receipts rema
 historical. The current query34 cohort includes the six lifecycle-publication/
 cancellation cases and two saved-configuration revalidation cases. All 34 current
 native tests pass with zero failures; two fixture bodies remain ignored. The
-current identities are recorded in `source-bindings.json`:
+reviewed identities are recorded in `source-bindings.json`. The model runner
+does not refuse a checkout whose sources differ from these identities. Each
+receipt records the checked source hashes in `checked_source_sha256`, so a
+reviewer can compare a run with the reviewed identities:
 
 | Current input | SHA256 |
 | --- | --- |
