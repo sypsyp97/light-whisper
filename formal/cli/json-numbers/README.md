@@ -108,7 +108,9 @@ cleanup remain AST-identical. This model begins after first-input admission;
 new scalar/size failures instead take the existing recoverable caller-error
 branch before startup/action response processing. [DesktopAdmission](../DesktopAdmission.md)
 owns that separate guard; see [companion correspondence](../README.md#desktop-admission-source-correspondence).
-The maintained runner now pins the current raw CLI bytes:
+The reviewed raw CLI bytes are recorded in the runner as `SOURCE_SHA256`. The
+runner does not refuse a changed CLI source. Each receipt records the checked
+source hash next to the reviewed hash:
 `db2655d9beecc41de1b20338cb44c6af64dae72701d833b5459639d0cc55d9b7`.
 Only `app_path` changes from the admission review. Numeric validation, the
 client, callers and cleanup remain AST-identical. Installed-command discovery

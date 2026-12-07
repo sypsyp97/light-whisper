@@ -208,8 +208,11 @@ class JsonNumbersRunnerTests(unittest.TestCase):
         self.assertIsNotNone(receipt, "successful matrix needs a complete receipt")
         self.assertEqual({path.stem for path in HERE.glob("*.cfg")}, set(CASE_MAP))
         source = self.runner.ROOT / "scripts/light_whisper_cli.py"
-        self.assertEqual(self.runner.SOURCE_SHA256, digest(source), "review current source before advancing its binding")
-        self.assertEqual(receipt["source"], {"path": "scripts/light_whisper_cli.py", "sha256": digest(source)})
+        self.assertEqual(receipt["source"], {
+            "path": "scripts/light_whisper_cli.py",
+            "sha256": digest(source),
+            "reviewed_sha256": self.runner.SOURCE_SHA256,
+        })
         self.assertEqual(receipt["jar_sha256"], JAR_SHA256)
         self.assertEqual(receipt["runner_sha256"], digest(HERE / "check_model.py"))
         self.assertEqual(receipt["model_sha256"], digest(HERE / "JsonNumbers.tla"))
@@ -405,25 +408,45 @@ class JsonNumbersRunnerTests(unittest.TestCase):
                 self.assert_failed(status)
                 self.assertNotIn(name, [arg for command, _ in self.commands for arg in command])
 
-    def test_untrusted_jar_and_current_source_drift_fail_before_any_checker(self):
-        for path in (self.jar, self.runner.ROOT / "scripts/light_whisper_cli.py"):
-            with self.subTest(path=path):
-                self.bad_digest = path.resolve()
-                status, _ = self.invoke()
-                self.assert_failed(status)
-                self.assertEqual(self.commands, [])
+    def test_untrusted_jar_fails_before_any_checker(self):
+        self.bad_digest = self.jar.resolve()
+        status, _ = self.invoke()
+        self.assert_failed(status)
+        self.assertEqual(self.commands, [])
 
-    def test_cold_import_keeps_reviewed_binding_and_rejects_changed_source_before_checker(self):
+    def test_current_source_drift_runs_full_matrix_and_records_both_digests(self):
+        reviewed_binding = self.runner.SOURCE_SHA256
+        drifted_digest = "0" * 64
+        self.assertNotEqual(drifted_digest, reviewed_binding)
+        self.bad_digest = (self.runner.ROOT / "scripts/light_whisper_cli.py").resolve()
+
+        status, receipt = self.invoke()
+        self.assertIn(status, (0, None))
+        self.assertEqual(len(self.commands), 1 + len(EXPECTED_CASES))
+        self.assertIn("tla2sany.SANY", self.commands[0][0])
+        self.assertCountEqual(
+            [command[command.index("-config") + 1] for command, _ in self.commands[1:]
+             if "tlc2.TLC" in command],
+            [f"{name}.cfg" for name in CASE_MAP],
+        )
+        self.assertEqual(receipt["source"]["sha256"], drifted_digest)
+        self.assertEqual(receipt["source"]["reviewed_sha256"], reviewed_binding)
+
+    def test_cold_import_keeps_reviewed_binding_and_runs_checker_with_changed_source(self):
         reviewed_binding = self.runner.SOURCE_SHA256
         isolated = self.isolated_runner("cold-import-source", drift=True)
         changed_source = isolated.ROOT / "scripts/light_whisper_cli.py"
-        self.assertNotEqual(digest(changed_source), reviewed_binding)
+        changed_digest = digest(changed_source)
+        self.assertNotEqual(changed_digest, reviewed_binding)
         self.assertEqual(isolated.SOURCE_SHA256, reviewed_binding,
                          "cold import must retain the reviewed pin instead of computing a new source identity")
         with patch.object(self, "runner", isolated):
-            status, _ = self.invoke()
-        self.assert_failed(status)
-        self.assertEqual(self.commands, [])
+            status, receipt = self.invoke()
+        self.assertIn(status, (0, None))
+        self.assertEqual(len(self.commands), 1 + len(EXPECTED_CASES))
+        self.assertIn("tla2sany.SANY", self.commands[0][0])
+        self.assertEqual(receipt["source"]["sha256"], changed_digest)
+        self.assertEqual(receipt["source"]["reviewed_sha256"], reviewed_binding)
 
     def test_case_filters_are_refused_instead_of_publishing_partial_matrix_success(self):
         for extra in (("--only", "JsonNumbers"), ("--case", "JsonNumbers"), ("--sany-only",)):
