@@ -192,6 +192,7 @@ pub fn run() {
                     crate::state::user_profile::WebSearchProvider::Exa,
                     crate::state::user_profile::WebSearchProvider::Tavily,
                     crate::state::user_profile::WebSearchProvider::Google,
+                    crate::state::user_profile::WebSearchProvider::Keenable,
                 ] {
                     let Some(keyring_user) = search_provider.keyring_user() else {
                         continue;

@@ -36,7 +36,7 @@ sharing them. Data and log locations are documented in
 | Cloud recognition | Recorded audio and recognition settings go to the recognition provider and region you select, currently GLM-ASR or Alibaba DashScope. |
 | AI polish, translation and assistants | Text, instructions, conversation context and enabled application context go to the configured provider or custom endpoint. Enabled selection or screenshot context may include selected text and screen images. |
 | Automatic decisions and optional checks | Text and processing requirements go to the configured decision provider. Selecting Auto can make these requests even when the decision ultimately skips further processing. |
-| Web search | Queries and related request context go to the selected search service: Bing, Exa, Tavily, Google or a model provider's native search. ChatGPT/Codex search uses Exa. |
+| Web search | Queries and related request context go to the selected search service: Bing, Exa, Tavily, Google, Keenable or a model provider's native search. ChatGPT/Codex search uses Exa. |
 | Account login and model discovery | The selected provider receives login/authorization requests, account credentials or tokens needed for that service, and model-catalog requests. Browser login is governed by the provider's policies. |
 | Check for updates | Clicking Check for Updates requests release metadata from GitHub, including an application/version user-agent and normal network metadata. |
 
@@ -70,7 +70,8 @@ Use the policy for your selected service, account and region:
   [Liquid AI](https://www.liquid.ai/privacy-policy).
 - Search: [Microsoft/Bing](https://www.microsoft.com/en-us/privacy/privacystatement),
   [Exa](https://exa.ai/privacy-policy), [Tavily](https://www.tavily.com/privacy),
-  [Google](https://policies.google.com/privacy).
+  [Google](https://policies.google.com/privacy),
+  [Keenable](https://docs.keenable.ai/data-privacy) (logs search requests with or without an API key on its default policy).
 - Cloud recognition: [Z.ai's privacy policy and API data processing addendum](https://docs.z.ai/legal-agreement/privacy-policy)
   and [Alibaba Cloud's privacy policy](https://www.alibabacloud.com/help/en/legal/latest/privacy-policy).
   Use the terms for the region you select; domestic BigModel and Alibaba Cloud

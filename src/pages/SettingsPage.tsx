@@ -168,10 +168,11 @@ const webSearchProviderOptions: Array<{
   { key: "exa", labelKey: "settings.webSearchExa", descKey: "settings.webSearchExaDesc" },
   { key: "tavily", labelKey: "settings.webSearchTavily", descKey: "settings.webSearchTavilyDesc" },
   { key: "google", labelKey: "settings.webSearchGoogle", descKey: "settings.webSearchGoogleDesc" },
+  { key: "keenable", labelKey: "settings.webSearchKeenable", descKey: "settings.webSearchKeenableDesc" },
 ];
 
-function webSearchProviderNeedsKey(provider: WebSearchProvider): provider is "tavily" | "google" | "exa" {
-  return provider === "tavily" || provider === "google" || provider === "exa";
+function webSearchProviderNeedsKey(provider: WebSearchProvider): provider is "tavily" | "google" | "exa" | "keenable" {
+  return provider === "tavily" || provider === "google" || provider === "exa" || provider === "keenable";
 }
 
 const sourceLabels: Record<string, string> = {
@@ -3509,6 +3510,7 @@ export default function SettingsPage({
                         {t(selectedWebSearchProviderOption.key === "google"
                           ? "settings.webSearchGoogleApiKeyLabel"
                           : selectedWebSearchProviderOption.key === "exa" ? "settings.webSearchExaApiKeyLabel"
+                          : selectedWebSearchProviderOption.key === "keenable" ? "settings.webSearchKeenableApiKeyLabel"
                           : "settings.webSearchTavilyApiKeyLabel")}
                       </span>
                       <SecretInput
@@ -3521,10 +3523,12 @@ export default function SettingsPage({
                         placeholder={t(selectedWebSearchProviderOption.key === "google"
                           ? "settings.webSearchGoogleKeyPlaceholder"
                           : selectedWebSearchProviderOption.key === "exa" ? "settings.webSearchExaKeyPlaceholder"
+                          : selectedWebSearchProviderOption.key === "keenable" ? "settings.webSearchKeenableKeyPlaceholder"
                           : "settings.webSearchTavilyKeyPlaceholder")}
                         aria-label={t(selectedWebSearchProviderOption.key === "google"
                           ? "settings.webSearchGoogleApiKeyLabel"
                           : selectedWebSearchProviderOption.key === "exa" ? "settings.webSearchExaApiKeyLabel"
+                          : selectedWebSearchProviderOption.key === "keenable" ? "settings.webSearchKeenableApiKeyLabel"
                           : "settings.webSearchTavilyApiKeyLabel")}
                       />
                     </div>

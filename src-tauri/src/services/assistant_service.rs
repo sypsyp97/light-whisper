@@ -731,6 +731,19 @@ async fn run_third_party_search(
                 google_search_entry_point: None,
             })
         }
+        WebSearchProvider::Keenable => {
+            let results = web_search_service::keenable_search(
+                &state.http_client,
+                &state.read_web_search_api_key(ws.provider.cache_key()),
+                query,
+                max,
+            )
+            .await?;
+            Ok(ThirdPartySearchOutput {
+                results,
+                google_search_entry_point: None,
+            })
+        }
         WebSearchProvider::Tavily => {
             let api_key = state.read_web_search_api_key(ws.provider.cache_key());
             if api_key.trim().is_empty() {

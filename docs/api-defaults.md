@@ -86,6 +86,7 @@ is a billed model; any promotional credits depend on the account.
 | Google grounding | `gemini-3.5-flash-lite` | `https://generativelanguage.googleapis.com/v1beta/interactions` | [Stable model with search grounding](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite), [recommended REST example](https://ai.google.dev/gemini-api/docs/interactions-overview) |
 | Exa | MCP search | `https://mcp.exa.ai/mcp` | [Exa MCP](https://exa.ai/docs/get-started/exa-mcp) |
 | Tavily | Search | `https://api.tavily.com/search` | [Search API](https://docs.tavily.com/documentation/api-reference/endpoint/search) |
+| Keenable | Search (optional key) | `https://api.keenable.ai/v1/search` with a key, `https://api.keenable.ai/v1/search/public` without | [Search API](https://docs.keenable.ai/api-reference/search) |
 | Bing | Public web search | `https://www.bing.com/search` | Public search page; no model API |
 
 Alibaba now recommends workspace-specific domains such as
