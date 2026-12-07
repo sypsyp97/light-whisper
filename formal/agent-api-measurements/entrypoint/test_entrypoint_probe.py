@@ -26,6 +26,14 @@ EXPECTED_OBSERVER = r'''    { // verification-only entrypoint observation
 '''
 
 
+def variant_bytes(original, variant):
+    lines = original.splitlines(keepends=True)
+    index = variant["line"] - 1
+    newline = b"\r\n" if lines[index].endswith(b"\r\n") else b"\n"
+    lines[index] = variant["after"].encode() + newline
+    return b"".join(lines)
+
+
 class Observation(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="lw-entrypoint-unit-")
@@ -35,29 +43,42 @@ class Observation(unittest.TestCase):
         self.mirror = self.root / "measurement/repo"
         self.evidence = self.root / "observation"
         self.target = self.root / "target"
-        for root in (self.source, self.mirror):
-            for relative in probe.REVIEWED["frozen"]:
-                path = root / relative
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes((CHECKOUT / relative).read_bytes())
         self.lib = self.mirror / probe.LIB
-        self.original = self.lib.read_bytes()
         self.owner = self.mirror.parent / "ownership.json"
+        for relative in probe.REVIEWED["frozen"]:
+            path = self.source / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((CHECKOUT / relative).read_bytes())
+        self.prepare_mirror()
+
+    def prepare_mirror(self):
+        frozen = {}
+        for relative in probe.REVIEWED["frozen"]:
+            shipping = (self.source / relative).read_bytes()
+            path = self.mirror / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(shipping)
+            frozen[relative] = hashlib.sha256(shipping).hexdigest()
+
+        self.original = (self.source / probe.LIB).read_bytes()
+        variants = [
+            {**variant, "sha256": hashlib.sha256(variant_bytes(self.original, variant)).hexdigest()}
+            for variant in probe.REVIEWED["variants"]
+        ]
+        reviewed = patch.dict(probe.REVIEWED, frozen=frozen, variants=variants)
+        reviewed.start()
+        self.addCleanup(reviewed.stop)
         self.owner.write_text(json.dumps({"kind": "native-agent-api-measurement",
             "source_repo": str(self.source), "mirror": str(self.mirror),
             "observed_head": SYNTHETIC_HEAD,
-            "copied_source_sha256": probe.REVIEWED["frozen"]}))
+            "copied_source_sha256": frozen}))
 
     def apply(self):
         return probe.apply_overlay(self.mirror, self.evidence, self.target)
 
     def mutate(self, key):
         variant = next(v for v in probe.REVIEWED["variants"] if v["key"] == key)
-        lines = self.lib.read_bytes().splitlines(keepends=True)
-        index = variant["line"] - 1
-        newline = b"\r\n" if lines[index].endswith(b"\r\n") else b"\n"
-        lines[index] = variant["after"].encode() + newline
-        self.lib.write_bytes(b"".join(lines))
+        self.lib.write_bytes(variant_bytes(self.lib.read_bytes(), variant))
 
     def set_owner_head(self, head):
         owner = json.loads(self.owner.read_text())
@@ -174,6 +195,27 @@ class Observation(unittest.TestCase):
         self.assertEqual((self.source / probe.LIB).read_bytes(), self.original)
         probe.restore(self.mirror, self.evidence)
         self.assertEqual(self.lib.read_bytes(), self.original)
+
+    def test_unrelated_shipping_lib_line_is_admitted_when_prepared(self):
+        newline = b"\r\n" if b"\r\n" in self.original else b"\n"
+        separator = b"" if self.original.endswith(b"\n") else newline
+        edited = self.original + separator + b"// Unrelated shipping fixture edit." + newline
+        (self.source / probe.LIB).write_bytes(edited)
+        self.prepare_mirror()
+        variant = "initial-host-inverse"
+        self.mutate(variant)
+        candidate = self.lib.read_bytes()
+
+        receipt = self.apply()
+        self.assertEqual(receipt["variant"], variant)
+        self.assertEqual(receipt["frozen_sha256"][probe.LIB], hashlib.sha256(edited).hexdigest())
+        self.assertEqual((self.evidence / "lib.rs.original").read_bytes(), candidate)
+
+    def test_shipping_byte_changed_after_pinning_is_refused_without_writes(self):
+        shipping = self.source / probe.LIB
+        shipping.write_bytes(bytes([self.original[0] ^ 1]) + self.original[1:])
+
+        self.assert_refused_without_changes(self.apply, "frozen source identity changed")
 
     def test_each_exact_single_generated_variant_is_admitted_and_restored(self):
         for variant in probe.REVIEWED["variants"]:
@@ -436,7 +478,7 @@ class Observation(unittest.TestCase):
     def test_valid_owned_artifacts_are_accepted_without_launching(self):
         self.apply()
         app, expected, fixture = self.artifacts()
-        cohort = json.loads((CHECKOUT / "formal/agent-api-measurements/cohort.json").read_text())
+        cohort = json.loads((self.source / "formal/agent-api-measurements/cohort.json").read_bytes())
         self.assertEqual(probe.TRUSTED_FIXTURE_SHA256, cohort["trusted_fixture_sha256"])
         with patch.object(probe, "TRUSTED_FIXTURE_SHA256", hashlib.sha256(fixture.read_bytes()).hexdigest()):
             accepted = probe.verify_launch(self.mirror, self.evidence, app, expected, fixture)
