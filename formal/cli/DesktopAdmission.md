@@ -3,7 +3,7 @@
 This model was introduced against the unfixed CLI SHA256
 `1517896105d1f5f0b0fe7acb0aa430b4f597c0be7ac7268bf380025e74daf504`.
 `Legacy` preserves that unfixed admission behavior. The current reviewed CLI is
-`db2655d9beecc41de1b20338cb44c6af64dae72701d833b5459639d0cc55d9b7`;
+`4aa9ded0d5a0ea5b9fc1f65a53cfd4a0ff62a300068be23e1a3effae1c3b0dee`;
 `Correct` maps to its `validate_desktop_request` and two app-only caller guards.
 Independent source correspondence review accepted that mapping. The baseline
 identity and negative controls remain historical evidence. A completed finite

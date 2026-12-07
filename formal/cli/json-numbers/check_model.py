@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 MODULE = "JsonNumbers"
 JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-SOURCE_SHA256 = "db2655d9beecc41de1b20338cb44c6af64dae72701d833b5459639d0cc55d9b7"
+SOURCE_SHA256 = "4aa9ded0d5a0ea5b9fc1f65a53cfd4a0ff62a300068be23e1a3effae1c3b0dee"
 CASES = (
     ("JsonNumbers", "positive", ""),
     ("LegacyAcceptNegative", "safety", "MatchingBadIsTerminal"),

@@ -282,8 +282,9 @@ class, has an identical AST. This is a reviewed source correspondence boundary,
 not a new proof receipt or a composition/refinement theorem.
 
 The current reviewed CLI SHA256 is
-`db2655d9beecc41de1b20338cb44c6af64dae72701d833b5459639d0cc55d9b7`.
-Its only AST change from that admission review is `app_path`. The installed
+`4aa9ded0d5a0ea5b9fc1f65a53cfd4a0ff62a300068be23e1a3effae1c3b0dee`.
+Its AST changes from that admission review are `app_path` and `CLEANUP_GRACE`
+(0.25 s to 1.0 s, which only extends the graceful backend exit wait). The installed
 command can find its parent desktop executable and does not select itself.
 Admission, numeric validation, client ownership and cleanup are unchanged.
 The [command-entry contract](../cli-command-entry/README.md) owns that separate

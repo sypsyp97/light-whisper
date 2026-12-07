@@ -17,7 +17,7 @@ ROOT = Path(sys._MEIPASS if FROZEN else Path(__file__).resolve().parents[1]).res
 ENGINE_SCRIPT = ROOT / "src-tauri" / "resources" / "engine.py"
 DEFAULT_PYTHON = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 CLEANUP_TIMEOUT = 2
-CLEANUP_GRACE = .25
+CLEANUP_GRACE = 1.0
 LOCAL_ENGINES = ("qwen3-asr-0.6b", "confucius4-r2t2")
 DESKTOP_ACTIONS = ("models", "devices", "engine_get", "engine_set", "engine_start", "engine_restart")
 DESKTOP_REQUEST_MAX = 64 * 1024
