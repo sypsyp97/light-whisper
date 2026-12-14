@@ -2075,7 +2075,7 @@ describe("SettingsPage local number formatting", () => {
   it("hides the download when the runtime is unavailable", async () => {
     tauriMock.localNumberModel.mockResolvedValue(null);
     await renderSettings({ ...baseProfile, local_number_formatting: true });
-    expect(tauriMock.localNumberModel).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(tauriMock.localNumberModel).toHaveBeenCalledWith(false));
     expect(tauriMock.localNumberModel).not.toHaveBeenCalledWith(true);
     expect(screen.queryByRole("button", download)).toBeNull();
   });
