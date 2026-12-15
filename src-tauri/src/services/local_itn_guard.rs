@@ -300,7 +300,7 @@ fn quantity(text: &str, preceding: &str, following: &str) -> Option<Vec<String>>
     ])
 }
 
-fn is_number(c: char) -> bool {
+pub(super) fn is_number(c: char) -> bool {
     c.is_ascii_digit() || zh_digit(c).is_some() || "十百千万亿".contains(c)
 }
 

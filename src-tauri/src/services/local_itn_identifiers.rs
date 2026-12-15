@@ -3,7 +3,10 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use super::{local_itn_guard::integer, number_format};
+use super::{
+    local_itn_guard::{integer, is_number},
+    number_format,
+};
 
 const PROTECTED: &str = r"`[^`\r\n]+`|(?i:https?://)[^\s，。！？；、]+|(?:[[:alnum:]_.-]+[/\\])+[[:alnum:]_.@+-]+|(?:[[:alnum:]_.-]+@)[[:alnum:]_.+-]+|[[:alnum:]_.-]+_(?:[[:alnum:]_.-]+)|(?i:[[:alnum:]_.-]+\.(?:exe|apk|zip|json|txt|dll|wav|msi|tar|gz|gguf))|(?:[[:alpha:]_][[:alnum:]_-]*\.)+[[:alpha:]_][[:alnum:]_-]*";
 const ZH: &str = "[零〇一二两三四五六七八九十百千万亿]+";
@@ -31,8 +34,9 @@ static PATTERNS: LazyLock<Regex> = LazyLock::new(|| {
     let value = format!(r"{number}(?:{SEPARATOR}{number}){{1,4}}");
     let revision = format!(r"(?:[ \t]*-?(?i:rc|beta|alpha|r)[ \t]*\.?[ \t]*{number})?");
     let phone = r"(?i:(?:艾克斯|叉|x)(?:[ \t]*(?:艾斯|s|r))?)";
+    let badge = r"(?P<badge>奥迪[ \t]*Q|问界[ \t]*M)[ \t]*(?P<badge_digit>[一二三四五六七八九1-9])";
     Regex::new(&format!(
-        r"(?P<protected>{PROTECTED})|(?P<phone>(?i:iphone|爱疯)[ \t]*(?P<phone_model>{phone}|{number})(?:[ \t]*(?P<phone_suffix>{AFFIX}))?)|(?P<device>(?P<device_name>(?i:ipad[ \t]*air|pixel|galaxy[ \t]*s|macbook[ \t]+air[ \t]*m))[ \t]*(?P<device_number>{number})(?:[ \t]*(?P<device_suffix>{AFFIX}))?)|(?P<technical>(?P<tech_name>{TECH})[ \t]*(?P<tech_number>{value}|{number}))|(?P<version>(?P<version_cue>{CONTEXT}(?:[ \t]*(?:读作|填|为|是|auf))?[ \t]*[:：]?[ \t]*[vV]?|[vV])?(?P<version_value>{value})(?P<revision>{revision}))"
+        r"(?P<protected>{PROTECTED})|{badge}|(?P<phone>(?i:iphone|爱疯)[ \t]*(?P<phone_model>{phone}|{number})(?:[ \t]*(?P<phone_suffix>{AFFIX}))?)|(?P<device>(?P<device_name>(?i:ipad[ \t]*air|pixel|galaxy[ \t]*s|macbook[ \t]+air[ \t]*m))[ \t]*(?P<device_number>{number})(?:[ \t]*(?P<device_suffix>{AFFIX}))?)|(?P<technical>(?P<tech_name>{TECH})[ \t]*(?P<tech_number>{value}|{number}))|(?P<version>(?P<version_cue>{CONTEXT}(?:[ \t]*(?:读作|填|为|是|auf))?[ \t]*[:：]?[ \t]*[vV]?|[vV])?(?P<version_value>{value})(?P<revision>{revision}))"
     )).expect("valid typed identifier patterns")
 });
 static REVISION: LazyLock<Regex> = LazyLock::new(|| {
@@ -221,6 +225,17 @@ pub(super) fn normalize(source: &str) -> Cow<'_, str> {
                 product_end = Some(span.end());
             }
             label
+        } else if let Some(badge) = fields.name("badge") {
+            if left.ends_with('.')
+                || right.starts_with(is_number)
+                || right.strip_prefix('.').is_some_and(|s| {
+                    s.starts_with(|c: char| c.is_ascii_alphabetic() || is_number(c))
+                })
+            {
+                continue;
+            }
+            let series = badge.as_str().replace([' ', '\t'], "");
+            read_number(field(&fields, "badge_digit")).map(|digit| format!("{series}{digit}"))
         } else if fields.name("technical").is_some() {
             technical(&fields, right)
         } else {

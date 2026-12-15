@@ -126,3 +126,71 @@ async fn unambiguous_devices_survive_scanner_fallback() {
         assert!(accepts(source, expected));
     }
 }
+
+#[tokio::test]
+async fn vehicle_badges_follow_the_enabled_route() {
+    let source = "宝马叉六，奥迪Q五，奥迪Q三，问界M九，奥迪 Q 五，奥迪 Q 七，奥迪 Q 八。";
+    let canonical = "宝马X6，奥迪Q5，奥迪Q3，问界M9，奥迪Q5，奥迪Q7，奥迪Q8。";
+    assert!(accepts(source, canonical));
+    for (input, enabled, proposed, expected) in [
+        (
+            source,
+            true,
+            Some("宝马X6，奥迪Q5，奥迪Q3，问界M9，奥迪 Q 5，奥迪 Q 7，奥迪 Q 8。"),
+            canonical,
+        ),
+        (source, false, Some(canonical), source),
+        ("奥迪 Q 五", true, Some("奥迪 Q 5"), "奥迪Q5"),
+        ("奥迪 Q 五", true, Some("奥迪 Q5"), "奥迪Q5"),
+        ("奥迪 Q 5", true, Some("奥迪 Q 5"), "奥迪Q5"),
+        ("奥迪 Q 五.", true, None, "奥迪Q5."),
+        ("奥迪 Q 一", true, None, "奥迪Q1"),
+        ("问界\tM\t九", true, None, "问界M9"),
+    ] {
+        let out = prepare_with(
+            input,
+            enabled,
+            Duration::from_secs(1),
+            ready(proposed.map(String::from)),
+        )
+        .await;
+        assert_eq!(out, expected);
+    }
+}
+
+#[tokio::test]
+async fn vehicle_badges_preserve_outside_scope() {
+    for input in [
+        "https://example.org/奥迪Q五",
+        "奥迪 Q 55",
+        "奥迪 Q 5.2",
+        "奔驰 Q 五",
+        "奥迪 Q 五十",
+        "奥迪 Q 五.5",
+        "config.奥迪Q五.enabled",
+        "config.奥迪Q五",
+        "奥迪Q五.txt",
+    ] {
+        assert_eq!(super::local_itn_identifiers::normalize(input), input);
+    }
+}
+
+#[test]
+fn vehicle_badges_preserve_each_edit() {
+    let source = "我选奥迪 Q 五。";
+    // Same 16 candidates as formal/itn-badges/BadgeEdits.tla.
+    for prefix in ["我选", "他选"] {
+        for brand in ["奥迪", "宝马"] {
+            for letter in ["Q", "X"] {
+                for digit in [5, 7] {
+                    let candidate = format!("{prefix}{brand}{letter}{digit}。");
+                    assert_eq!(
+                        accepts(source, &candidate),
+                        candidate == "我选奥迪Q5。",
+                        "{candidate}"
+                    );
+                }
+            }
+        }
+    }
+}
