@@ -1,30 +1,121 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="340" viewBox="0 0 1100 340" fill="none" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2100 900" width="2100" height="900" role="img" aria-labelledby="title description">
   <title id="title">Light-Whisper</title>
-  <desc id="description">Voice to text, right where you work. A brand illustration using the app's warm copper icon, not an interface screenshot.</desc>
+  <desc id="description">Editorial vector brand illustration showing Light-Whisper's warm copper soundwave emblem flowing into clean text inside a Windows window.</desc>
   <defs>
-    <linearGradient id="copper" x1="750" y1="90" x2="930" y2="270" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#D0744E"/>
-      <stop offset="1" stop-color="#A44E2E"/>
+    <clipPath id="banner-clip">
+      <rect x="0" y="0" width="2100" height="900" rx="44" ry="44" />
+    </clipPath>
+    <linearGradient id="icon-bg" x1="80" y1="80" x2="432" y2="432" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D0744E" />
+      <stop offset="1" stop-color="#A44E2E" />
+    </linearGradient>
+    <linearGradient id="copper-stroke-grad" x1="0" y1="0" x2="1" y2="0" gradientUnits="objectBoundingBox">
+      <stop offset="0%" stop-color="#D0744E" />
+      <stop offset="100%" stop-color="#A44E2E" />
     </linearGradient>
   </defs>
-  <rect width="1100" height="340" rx="20" fill="#F5F3EF"/>
-  <path d="M720 0H1080Q1100 0 1100 20V320Q1100 340 1080 340H720Z" fill="#EEE9E0"/>
-  <path d="M720 0V340" stroke="#E1DACE"/>
-  <circle cx="907" cy="170" r="142" stroke="#DDD4C5"/>
-  <circle cx="907" cy="170" r="116" stroke="#DDD4C5"/>
-  <rect x="817" y="80" width="180" height="180" rx="48" fill="url(#copper)"/>
-  <g transform="translate(804.14 67.14) scale(.401786)">
-    <circle cx="172" cy="256" r="22" fill="#FDFCFB"/>
-    <path d="M230 176C320 176 376 212 384 256C376 300 320 336 230 336" stroke="#FDFCFB" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M240 208C300 208 336 232 344 256C336 280 300 304 240 304" stroke="#FDFCFB" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M250 236C284 236 304 246 312 256C304 266 284 276 250 276" stroke="#FDFCFB" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
-  <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
-    <text x="54" y="64" font-size="20" font-weight="600" letter-spacing="-.4" fill="#AE5630">Light-Whisper</text>
-    <text x="51" y="144" font-size="54" font-weight="650" letter-spacing="-2" fill="#1A1A18">Voice to text.</text>
-    <text x="51" y="209" font-size="54" font-weight="650" letter-spacing="-2" fill="#1A1A18">Right where you work.</text>
-    <text x="54" y="287" font-size="14" font-weight="600" letter-spacing="1.6" fill="#5A5854">LOCAL + CLOUD</text>
-    <circle cx="209" cy="282" r="2" fill="#AE5630"/>
-    <text x="225" y="287" font-size="14" font-weight="600" letter-spacing="1.6" fill="#5A5854">WINDOWS</text>
+  <g clip-path="url(#banner-clip)">
+    <g id="layer-background">
+      <rect x="0" y="0" width="2100" height="900" fill="#F5F3EF" />
+      <rect x="1360" y="0" width="740" height="900" fill="#EEE9E0" />
+    </g>
+    <g id="layer-architectural-grid" fill="none" stroke="#E1DACE" stroke-width="1.5">
+      <line x1="120" y1="0" x2="120" y2="900" />
+      <line x1="590" y1="0" x2="590" y2="900" />
+      <line x1="1080" y1="0" x2="1080" y2="900" />
+      <line x1="1360" y1="0" x2="1360" y2="900" stroke-width="2" />
+      <line x1="1490" y1="0" x2="1490" y2="900" />
+      <line x1="1970" y1="0" x2="1970" y2="900" />
+      <line x1="0" y1="110" x2="2100" y2="110" />
+      <line x1="0" y1="225" x2="2100" y2="225" />
+      <line x1="0" y1="450" x2="2100" y2="450" />
+      <line x1="0" y1="675" x2="2100" y2="675" />
+      <line x1="0" y1="790" x2="2100" y2="790" />
+      <circle cx="360" cy="450" r="225" stroke="#E1DACE" stroke-width="1.5" />
+      <g stroke="#CFC5B7" stroke-width="1.5">
+        <path d="M112,110 H128 M120,102 V118" />
+        <path d="M582,110 H598 M590,102 V118" />
+        <path d="M1352,110 H1368 M1360,102 V118" />
+        <path d="M1962,110 H1978 M1970,102 V118" />
+        <path d="M112,790 H128 M120,782 V798" />
+        <path d="M582,790 H598 M590,782 V798" />
+        <path d="M1352,790 H1368 M1360,782 V798" />
+        <path d="M1962,790 H1978 M1970,782 V798" />
+      </g>
+    </g>
+    <g id="layer-soundwaves">
+      <path d="M598,358 A255,255 0 0,1 598,542" fill="none" stroke="#D0744E" stroke-width="2.5" stroke-linecap="round" opacity="0.5" />
+      <g id="soundwave-bars">
+        <rect x="636" y="422" width="7" height="56" rx="3.5" fill="#2E2B28" />
+        <rect x="656" y="392" width="7" height="116" rx="3.5" fill="#C86A44" />
+        <rect x="676" y="350" width="7" height="200" rx="3.5" fill="#2E2B28" />
+        <rect x="696" y="316" width="7" height="268" rx="3.5" fill="#A44E2E" />
+        <rect x="716" y="338" width="7" height="224" rx="3.5" fill="#2E2B28" />
+        <rect x="736" y="366" width="7" height="168" rx="3.5" fill="#D0744E" />
+        <rect x="756" y="388" width="7" height="124" rx="3.5" fill="#2E2B28" />
+        <rect x="776" y="402" width="7" height="96" rx="3.5" fill="#C86A44" />
+      </g>
+      <g id="layer-signal-lines" fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M 798,402 C 816,402 825,292 844,292 C 863,292 873,378 892,378 C 911,378 921,308 940,308 C 959,308 969,358 988,358 C 1007,358 1017,326 1036,326 C 1055,326 1065,338 1084,338 L 1310,338" stroke="#D0744E" stroke-width="2.5" />
+        <path d="M 798,426 C 818,426 827,464 848,464 C 869,464 879,336 900,336 C 921,336 931,436 952,436 C 973,436 983,366 1004,366 C 1025,366 1035,408 1056,408 C 1077,408 1087,394 1108,394 L 1340,394" stroke="#2E2B28" stroke-width="3.5" />
+        <path d="M 798,450 C 819,450 829,334 852,334 C 875,334 885,556 908,556 C 931,556 941,368 964,368 C 987,368 997,510 1020,510 C 1043,510 1053,418 1076,418 C 1099,418 1109,466 1132,466 C 1152,466 1162,450 1184,450 L 1425,450" stroke="url(#copper-stroke-grad)" stroke-width="4.5" />
+        <path d="M 798,474 C 818,474 827,436 848,436 C 869,436 879,564 900,564 C 921,564 931,464 952,464 C 973,464 983,534 1004,534 C 1025,534 1035,492 1056,492 C 1077,492 1087,506 1108,506 L 1340,506" stroke="#2E2B28" stroke-width="3.5" />
+        <path d="M 798,498 C 816,498 825,608 844,608 C 863,608 873,522 892,522 C 911,522 921,592 940,592 C 959,592 969,542 988,542 C 1007,542 1017,574 1036,574 C 1055,574 1065,562 1084,562 L 1310,562" stroke="#D0744E" stroke-width="2.5" />
+      </g>
+      <g id="signal-nodes">
+        <circle cx="1310" cy="338" r="4" fill="#D0744E" />
+        <circle cx="1340" cy="394" r="4.5" fill="#2E2B28" />
+        <circle cx="1425" cy="450" r="6" fill="#A44E2E" />
+        <circle cx="1425" cy="450" r="11" fill="none" stroke="#D0744E" stroke-width="1.5" />
+        <circle cx="1340" cy="506" r="4.5" fill="#2E2B28" />
+        <circle cx="1310" cy="562" r="4" fill="#D0744E" />
+      </g>
+    </g>
+    <g id="layer-windows-card">
+      <rect x="1502" y="192" width="480" height="540" rx="16" fill="#DED6C8" />
+      <rect x="1490" y="180" width="480" height="540" rx="16" fill="#FAF8F5" stroke="#DBD2C4" stroke-width="2" />
+      <line x1="1490" y1="244" x2="1970" y2="244" stroke="#E8E1D6" stroke-width="1.5" />
+      <g id="windows-mark" fill="#A44E2E">
+        <rect x="1528" y="203" width="7.5" height="7.5" rx="1" />
+        <rect x="1537.5" y="203" width="7.5" height="7.5" rx="1" />
+        <rect x="1528" y="212.5" width="7.5" height="7.5" rx="1" />
+        <rect x="1537.5" y="212.5" width="7.5" height="7.5" rx="1" />
+      </g>
+      <rect x="1560" y="208" width="96" height="8" rx="4" fill="#D8CFC2" />
+      <g id="windows-controls" fill="none" stroke="#6E675F" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="1862" y1="212" x2="1874" y2="212" />
+        <rect x="1894" y="206" width="11" height="11" rx="1" />
+        <line x1="1926" y1="206.5" x2="1936.5" y2="217" />
+        <line x1="1936.5" y1="206.5" x2="1926" y2="217" />
+      </g>
+      <rect x="1538" y="282" width="78" height="10" rx="5" fill="#C46741" />
+      <rect x="1628" y="282" width="42" height="10" rx="5" fill="#E3DCD1" />
+      <line x1="1538" y1="316" x2="1922" y2="316" stroke="#EAE4DA" stroke-width="1.5" />
+      <g id="document-text-bars-1" fill="#2E2B28">
+        <rect x="1538" y="346" width="372" height="12" rx="6" />
+        <rect x="1538" y="378" width="338" height="12" rx="6" />
+        <rect x="1538" y="410" width="384" height="12" rx="6" />
+        <rect x="1538" y="442" width="254" height="12" rx="6" fill="#44403C" />
+      </g>
+      <g id="document-text-bars-2" fill="#2E2B28">
+        <rect x="1538" y="494" width="360" height="12" rx="6" />
+        <rect x="1538" y="526" width="378" height="12" rx="6" />
+        <rect x="1538" y="558" width="302" height="12" rx="6" />
+        <rect x="1530" y="582" width="236" height="32" rx="6" fill="#D0744E" opacity="0.11" />
+        <rect x="1538" y="592" width="198" height="12" rx="6" fill="#2E2B28" />
+      </g>
+      <rect x="1750" y="578" width="5" height="40" rx="2.5" fill="#C46741" />
+      <line x1="1538" y1="658" x2="1922" y2="658" stroke="#EAE4DA" stroke-width="1.5" />
+      <rect x="1538" y="678" width="56" height="6" rx="3" fill="#D8CFC2" />
+      <rect x="1604" y="678" width="24" height="6" rx="3" fill="#D0744E" opacity="0.75" />
+      <circle cx="1916" cy="681" r="4" fill="#C46741" />
+    </g>
+    <g id="layer-icon" transform="translate(135 225) scale(0.87890625)">
+      <rect x="32" y="32" width="448" height="448" rx="120" fill="url(#icon-bg)" />
+      <circle cx="172" cy="256" r="22" fill="#FDFCFB" />
+      <path d="M230 176 C 320 176 376 212 384 256 C 376 300 320 336 230 336" fill="none" stroke="#FDFCFB" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M240 208 C 300 208 336 232 344 256 C 336 280 300 304 240 304" fill="none" stroke="#FDFCFB" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M250 236 C 284 236 304 246 312 256 C 304 266 284 276 250 276" fill="none" stroke="#FDFCFB" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
   </g>
 </svg>

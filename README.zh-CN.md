@@ -21,7 +21,7 @@
 2. **选择引擎**。打开**设置**，选择麦克风和识别引擎。如果缺少所选本地模型，在主界面点击**开始下载**。云端识别需要 API Key 和区域配置。
 3. **开始说话**。将文字光标放在目标应用中。按住 <kbd>F2</kbd> 说话，松开后插入文字。
 
-你可以在**设置**中修改热键，也可以切换为点击录音模式。
+你可以在**设置**中修改热键，也可以在**录音模式**中切换为**切换开关**模式。
 
 本地听写不需要 AI 账号。如需 AI 润色、翻译或助手，在**设置**中配置服务商和模型，并使用 API Key 或受支持的账号登录。
 
@@ -31,7 +31,7 @@
 |:--|:--|
 | **听写与翻译** | 用热键把文字输入当前应用，也可翻译为指定语言。 |
 | **实时字幕** | 在悬浮窗查看本地识别结果，包括已确认文本和可变的预览。 |
-| **本地数字格式化** | 在**设置 → 输入方式**开启。基础转换可离线使用，关闭 AI 润色时也生效。可选下载 [Hugging Face 模型](https://huggingface.co/yipengsun/light-whisper-itn)，增强设备型号和版本号格式化。 |
+| **本地数字格式化** | 在**设置 → 输入方式**开启。内置规则可离线运行，关闭 AI 润色时也生效。可选下载约 639 MB 的 [Hugging Face 模型](https://huggingface.co/yipengsun/light-whisper-itn)，提升设备型号和版本号的格式化效果。 |
 | **AI 润色** | 按你的要求修改文本；自动档可在无需修改时保留原文。 |
 | **语音与划词助手** | 提问、编辑、翻译、解释和搜索，可选加入应用、选中文本或截图上下文。 |
 | **个性化** | 热词、学习到的纠错，以及各应用独立的指令和处理规则。 |
@@ -55,7 +55,7 @@ R2T2 的已确认字幕保持不变，预览文本仍可变化。流式识别不
 
 ## AI 服务
 
-润色与助手可以共用模型，也可以分别设置模型。预设包含 OpenAI、xAI、DeepSeek、Cerebras 和 SiliconFlow，也可添加 OpenAI 兼容或 Anthropic 格式的自定义服务。应用支持 ChatGPT/Codex 和 Grok Build 账号登录。账号权限和用量限制仍然适用。
+润色与助手可以共用模型，也可以分别设置模型。预设包含 OpenAI、xAI、DeepSeek、Cerebras、SiliconFlow 和 OpenRouter，也可添加 OpenAI 兼容或 Anthropic 格式的自定义服务。应用支持 ChatGPT/Codex 和 Grok Build 账号登录。账号权限和用量限制仍然适用。
 
 AI 润色、屏幕感知和助手联网搜索均提供**关闭／开启／自动**模式。自动模式使用决策模型判断何时启用对应功能。请在**设置 → 决策模型**中配置。
 
@@ -88,7 +88,7 @@ light-whisper transcribe "sample.wav"
 
 ## 开发文档
 
-[构建与排障](docs/development.md) · [发版流程](docs/releasing.md) · [R2T2 后端](docs/r2t2-native.md) · [形式验证](formal/README.md) · [更新记录](CHANGELOG.md)
+[构建与排障](docs/development.md) · [发版流程](docs/releasing.md) · [R2T2 后端](docs/r2t2-native.md) · [数字格式化](docs/dictation-number-model.md) · [ITN 模型](docs/itn-sft-model.md) · [形式验证](formal/README.md) · [更新记录](CHANGELOG.md)
 
 应用使用 Tauri、React 和 Rust。Rust 引擎通过 audio.cpp 运行两个本地识别模型，
 使用 ONNX Runtime 检测语音活动。独立 CLI 也是原生 Rust 可执行文件。

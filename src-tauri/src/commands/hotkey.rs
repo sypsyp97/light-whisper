@@ -22,9 +22,12 @@ use windows_sys::Win32::System::{LibraryLoader::GetModuleHandleW, Threading::Get
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
-    VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT,
-    VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN,
-    VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SPACE, VK_TAB, VK_UP,
+    VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT, VK_LEFT,
+    VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+};
+#[cfg(all(test, target_os = "windows"))]
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
 };
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -35,10 +38,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 mod dispatch;
+mod hook_state;
 mod start_owner;
 #[cfg(test)]
 use dispatch::is_ignorable_start_audio_error;
 use dispatch::{dispatch_hotkey_press, dispatch_hotkey_release, handle_hotkey_stop};
+#[cfg(target_os = "windows")]
+use hook_state::{
+    modifiers_down_after_event, ModifierAction, ModifierChordState, StandardAction,
+    StandardHotkeyState, MODIFIER_VKS, VK_MENU_MASK_CODE,
+};
 pub(crate) use start_owner::HotkeyStartOwner;
 
 const HOTKEY_REPRESS_DEBOUNCE_MS: u64 = 180;
@@ -235,7 +244,7 @@ impl ModifierKey {
         matches!(self, Self::Ctrl | Self::Alt | Self::Shift | Self::Super)
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(all(test, target_os = "windows"))]
     fn vks(self) -> &'static [u16] {
         match self {
             Self::Ctrl => &[VK_LCONTROL, VK_RCONTROL],
@@ -249,22 +258,9 @@ impl ModifierKey {
         }
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(all(test, target_os = "windows"))]
     fn matches_vk(self, physical_vk: u32) -> bool {
         self.vks().contains(&(physical_vk as u16))
-    }
-
-    #[cfg(target_os = "windows")]
-    fn is_physically_down(self) -> bool {
-        self.vks().iter().any(|&vk| is_key_physically_down(vk))
-    }
-
-    fn is_alt(self) -> bool {
-        self.family() == ModifierFamily::Alt
-    }
-
-    fn is_super(self) -> bool {
-        self == Self::Super
     }
 }
 
@@ -492,10 +488,8 @@ struct UnifiedHookState {
     gate: Arc<HotkeyEventGate>,
     backend: HotkeyBackend,
     reg_hotkey_id: Option<i32>,
-    key_down: Vec<AtomicBool>,
-    activated: AtomicBool,
-    tainted: AtomicBool,
-    modifier_leaked: AtomicBool,
+    modifier_state: ModifierChordState,
+    standard_state: StandardHotkeyState,
 }
 
 #[cfg(target_os = "windows")]
@@ -599,84 +593,36 @@ fn get_unified_hook_states() -> UnifiedHookBundle {
 const SYNTHETIC_KEY_MARKER: usize = 0x4C575F53;
 
 #[cfg(target_os = "windows")]
-fn send_synthetic_key_up(vk: u16) {
+fn send_modifier_mask_key() {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
     };
 
-    let input = INPUT {
+    let make = |flags| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: vk,
+                wVk: VK_MENU_MASK_CODE,
                 wScan: 0,
-                dwFlags: KEYEVENTF_KEYUP,
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: SYNTHETIC_KEY_MARKER,
             },
         },
     };
-    unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
+    let inputs = [make(0), make(KEYEVENTF_KEYUP)];
+    unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
 }
 
-#[cfg(target_os = "windows")]
-fn cleanup_leaked_modifiers(has_super: bool, has_alt: bool, log_cleanup: bool) {
-    if has_super {
-        if log_cleanup {
-            log::debug!("补发合成 Win key-up 修复 OS 修饰键状态");
-        }
-        send_synthetic_key_up(VK_LWIN);
-        send_synthetic_key_up(VK_RWIN);
-    }
-    if has_alt {
-        if log_cleanup {
-            log::debug!("补发合成 Alt key-up 修复 OS 修饰键状态");
-        }
-        send_synthetic_key_up(VK_LMENU);
-        send_synthetic_key_up(VK_RMENU);
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn is_modifier_vk(vk: u32) -> bool {
-    [
-        VK_LCONTROL,
-        VK_RCONTROL,
-        VK_LMENU,
-        VK_RMENU,
-        VK_LSHIFT,
-        VK_RSHIFT,
-        VK_LWIN,
-        VK_RWIN,
-    ]
-    .contains(&(vk as u16))
-}
-
-#[cfg(target_os = "windows")]
-fn is_win_vk(vk: u32) -> bool {
-    matches!(vk as u16, x if x == VK_LWIN || x == VK_RWIN)
-}
-
-#[cfg(target_os = "windows")]
-fn is_alt_vk(vk: u32) -> bool {
-    matches!(vk as u16, x if x == VK_LMENU || x == VK_RMENU)
-}
-
-#[cfg(target_os = "windows")]
-fn vk_to_required_index(spec: &HotkeySpec, vk: u32) -> Option<usize> {
-    match spec {
-        HotkeySpec::ModifierOnly {
-            required_modifiers, ..
-        } => required_modifiers.iter().position(|r| r.matches_vk(vk)),
-        HotkeySpec::Standard { .. } => None,
-    }
-}
-
-#[cfg(target_os = "windows")]
+#[cfg(all(test, target_os = "windows"))]
 fn accepts_right_alt(required_modifiers: &[ModifierKey]) -> bool {
-    required_modifiers
-        .iter()
-        .any(|r| r.matches_vk(VK_RMENU as u32))
+    hook_state::accepts_right_alt_modifier(required_modifiers)
 }
 
 #[cfg(target_os = "windows")]
@@ -685,8 +631,14 @@ fn is_key_physically_down(vk: u16) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn all_modifiers_down(mods: &ShortcutModifiers) -> bool {
-    mods.keys.iter().all(|key| key.is_physically_down())
+fn physical_modifier_mask() -> u8 {
+    let mut mask = 0u8;
+    for (idx, &vk) in MODIFIER_VKS.iter().enumerate() {
+        if is_key_physically_down(vk) {
+            mask |= 1u8 << idx;
+        }
+    }
+    mask
 }
 
 #[cfg(target_os = "windows")]
@@ -764,77 +716,34 @@ fn handle_modifier_only_event(
     label: &str,
     required_modifiers: &[ModifierKey],
 ) -> bool {
-    let required_idx = vk_to_required_index(&state.spec, vk);
-    let is_required = required_idx.is_some();
-    let is_altgr_ctrl_companion = vk as u16 == VK_LCONTROL && accepts_right_alt(required_modifiers);
-    let was_activated = state.activated.load(Ordering::Acquire);
-
-    if is_key_down {
-        if let Some(idx) = required_idx {
-            state.key_down[idx].store(true, Ordering::Release);
-            if state.key_down.iter().all(|b| b.load(Ordering::Acquire))
-                && !was_activated
-                && !state.tainted.load(Ordering::Acquire)
-            {
-                state.activated.store(true, Ordering::Release);
-                send_dispatch(DispatchEvent::Press(
-                    state.clone(),
-                    format!("{} 按下，开始录音", label),
-                ));
-            }
-        } else if !is_altgr_ctrl_companion {
-            state.tainted.store(true, Ordering::Release);
-            if was_activated {
-                state.activated.store(false, Ordering::Release);
-                send_dispatch(DispatchEvent::Release(
-                    state.clone(),
-                    format!("{} 被非热键按键打断，停止录音", label),
-                ));
-            }
+    let outcome = state
+        .modifier_state
+        .process_event(required_modifiers, vk, is_key_down);
+    if outcome.emit_mask_key {
+        send_modifier_mask_key();
+    }
+    match outcome.action {
+        ModifierAction::None => {}
+        ModifierAction::Activate => {
+            send_dispatch(DispatchEvent::Press(
+                state.clone(),
+                format!("{} 按下，开始录音", label),
+            ));
         }
-    } else {
-        if let Some(idx) = required_idx {
-            state.key_down[idx].store(false, Ordering::Release);
-            if was_activated {
-                state.activated.store(false, Ordering::Release);
-                send_dispatch(DispatchEvent::Release(
-                    state.clone(),
-                    format!("{} 松开，停止录音", label),
-                ));
-            }
+        ModifierAction::DeactivateByInterrupt => {
+            send_dispatch(DispatchEvent::Release(
+                state.clone(),
+                format!("{} 被非热键按键打断，停止录音", label),
+            ));
         }
-
-        if !state.key_down.iter().any(|b| b.load(Ordering::Acquire)) {
-            let need_cleanup = was_activated && state.modifier_leaked.swap(false, Ordering::AcqRel);
-            state.tainted.store(false, Ordering::Release);
-            state.activated.store(false, Ordering::Release);
-            if need_cleanup {
-                for required in required_modifiers {
-                    cleanup_leaked_modifiers(required.is_super(), required.is_alt(), true);
-                }
-            }
+        ModifierAction::DeactivateByRelease => {
+            send_dispatch(DispatchEvent::Release(
+                state.clone(),
+                format!("{} 松开，停止录音", label),
+            ));
         }
     }
-
-    let swallow = should_swallow_modifier_only(state, vk);
-    if is_key_down && is_required && !swallow && is_modifier_vk(vk) {
-        state.modifier_leaked.store(true, Ordering::Release);
-    }
-    swallow
-}
-
-#[cfg(target_os = "windows")]
-fn should_swallow_modifier_only(state: &UnifiedHookState, vk: u32) -> bool {
-    if vk_to_required_index(&state.spec, vk).is_none() {
-        return false;
-    }
-    let currently_activated = state.activated.load(Ordering::Acquire);
-    let any_required_down = state.key_down.iter().any(|b| b.load(Ordering::Acquire));
-    if is_win_vk(vk) || is_alt_vk(vk) {
-        currently_activated || any_required_down
-    } else {
-        currently_activated
-    }
+    outcome.swallow
 }
 
 #[cfg(target_os = "windows")]
@@ -847,37 +756,34 @@ fn handle_standard_event(
     main_vk: u16,
     consume_main_key: bool,
 ) -> bool {
-    let is_main_key = vk as u16 == main_vk;
-    if is_key_down && is_main_key {
-        if all_modifiers_down(modifiers) && !state.activated.load(Ordering::Acquire) {
-            state.activated.store(true, Ordering::Release);
+    let outcome = state.standard_state.process_event(
+        main_vk,
+        consume_main_key,
+        modifiers.has_super(),
+        modifiers.has_alt(),
+        modifiers_down_after_event(&modifiers.keys, physical_modifier_mask(), vk, is_key_down),
+        vk,
+        is_key_down,
+    );
+    if outcome.emit_mask_key {
+        send_modifier_mask_key();
+    }
+    match outcome.action {
+        StandardAction::None => {}
+        StandardAction::Activate => {
             send_dispatch(DispatchEvent::Press(
                 state.clone(),
                 format!("{} 按下，开始录音", label),
             ));
         }
-    } else if !is_key_down
-        && state.activated.load(Ordering::Acquire)
-        && (is_main_key || !all_modifiers_down(modifiers))
-    {
-        state.activated.store(false, Ordering::Release);
-        send_dispatch(DispatchEvent::Release(
-            state.clone(),
-            format!("{} 松开，停止录音", label),
-        ));
-        if state.modifier_leaked.swap(false, Ordering::AcqRel) {
-            cleanup_leaked_modifiers(modifiers.has_super(), modifiers.has_alt(), false);
+        StandardAction::Deactivate => {
+            send_dispatch(DispatchEvent::Release(
+                state.clone(),
+                format!("{} 松开，停止录音", label),
+            ));
         }
     }
-
-    let currently_activated = state.activated.load(Ordering::Acquire);
-    if is_key_down
-        && !currently_activated
-        && ((is_win_vk(vk) && modifiers.has_super()) || (is_alt_vk(vk) && modifiers.has_alt()))
-    {
-        state.modifier_leaked.store(true, Ordering::Release);
-    }
-    is_main_key && (consume_main_key || currently_activated)
+    outcome.swallow
 }
 
 #[cfg(target_os = "windows")]
@@ -1214,12 +1120,8 @@ fn build_hook_state_with_backend(
         spec,
         trigger,
         gate: Arc::new(HotkeyEventGate::default()),
-        key_down: (0..key_down_count)
-            .map(|_| AtomicBool::new(false))
-            .collect(),
-        activated: AtomicBool::new(false),
-        tainted: AtomicBool::new(false),
-        modifier_leaked: AtomicBool::new(false),
+        modifier_state: ModifierChordState::new(key_down_count),
+        standard_state: StandardHotkeyState::default(),
     })
 }
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.8.5 — 2026-12-15
+
+- Add optional download of the Q8_0 local ITN model (approximately 639 MB) for Mandarin device names and version numbers, with better handling of vehicle model lists and spacing.
+- Add Keenable as an optional assistant web search provider. It operates without an API key, with an optional key for account quota.
+- Retry CUDA execution after temporary allocation failures during local recognition.
+- Upgrade Vite to 8.3.7 and guard Windows-only hotkey helpers so non-Windows builds compile.
+
+## 1.8.4 — 2026-11-29
+
+- Add optional **Local number formatting** in **Settings → Input Method** (off by default). Built-in CPU rules and a compact bundled model format Mandarin quantities, model numbers, decimals, and clock times offline, even with AI polish off.
+
 ## 1.8.3 — 2026-11-26
 
 - Dismiss older paste warnings when a later dictation is sent successfully. Failed dictations still offer a Copy action for eight seconds.
