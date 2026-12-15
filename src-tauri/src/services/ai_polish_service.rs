@@ -1,20 +1,20 @@
 use std::sync::atomic::Ordering;
 
-use tauri::{Emitter, Manager};
-
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use tauri::{Emitter, Manager};
 
-use crate::services::llm_client::{LlmImageInput, LlmRequestOptions};
+use crate::services::llm_client::LlmRequestOptions;
 use crate::services::{
-    codex_oauth_service, grok_build_oauth_service, jev_service, llm_client, llm_provider,
-    profile_service, screen_capture_service, screen_vision_service,
+    codex_oauth_service, jev_service, llm_client, llm_provider, profile_service,
+    screen_vision_service,
 };
 use crate::state::user_profile::{
-    CorrectionSource, JevConfig, LlmReasoningMode, PolishStructureLevel, UserProfile,
+    CorrectionPattern, CorrectionSource, JevConfig, LlmReasoningMode, PolishStructureLevel,
+    UserProfile,
 };
 use crate::state::AppState;
-use crate::utils::foreground::ForegroundApp;
+use crate::utils::foreground::{wrap_xml_cdata, ForegroundApp};
 
 const AI_POLISH_STREAM_TOTAL_TIMEOUT_SECS: u64 = 120;
 
@@ -278,6 +278,21 @@ pub(crate) fn build_jev_audit_policy(
     )
 }
 
+fn append_correction_group(prompt: &mut String, tag: &str, items: &[CorrectionPattern]) {
+    if items.is_empty() {
+        return;
+    }
+    prompt.push_str(&format!("<{tag}>\n"));
+    for c in items.iter().take(5) {
+        prompt.push_str(&format!(
+            "<correction>\n{}\n{}\n</correction>\n",
+            wrap_xml_cdata("original", &c.original),
+            wrap_xml_cdata("corrected", &c.corrected),
+        ));
+    }
+    prompt.push_str(&format!("</{tag}>\n"));
+}
+
 fn build_system_prompt_with_base(
     state: &AppState,
     input_text: &str,
@@ -303,8 +318,8 @@ fn build_system_prompt_with_base(
 
     if !hot_words.is_empty() {
         prompt.push_str("\n\n<user_terms>\n");
-        for hot_word in hot_words {
-            prompt.push_str(&crate::utils::foreground::wrap_xml_cdata("term", &hot_word));
+        for hw in hot_words {
+            prompt.push_str(&wrap_xml_cdata("term", &hw));
             prompt.push('\n');
         }
         prompt.push_str("</user_terms>");
@@ -314,85 +329,37 @@ fn build_system_prompt_with_base(
         let (user_corrs, ai_corrs): (Vec<_>, Vec<_>) = corrections
             .into_iter()
             .partition(|c| c.source == CorrectionSource::User);
-
         prompt.push_str("\n\n<known_corrections>\n");
-
-        if !user_corrs.is_empty() {
-            prompt.push_str("<confirmed_by_user>\n");
-            for c in user_corrs.iter().take(5) {
-                prompt.push_str("<correction>\n");
-                prompt.push_str(&crate::utils::foreground::wrap_xml_cdata(
-                    "original",
-                    &c.original,
-                ));
-                prompt.push('\n');
-                prompt.push_str(&crate::utils::foreground::wrap_xml_cdata(
-                    "corrected",
-                    &c.corrected,
-                ));
-                prompt.push_str("\n</correction>\n");
-            }
-            prompt.push_str("</confirmed_by_user>\n");
-        }
-
-        if !ai_corrs.is_empty() {
-            prompt.push_str("<learned_by_ai>\n");
-            for c in ai_corrs.iter().take(5) {
-                prompt.push_str("<correction>\n");
-                prompt.push_str(&crate::utils::foreground::wrap_xml_cdata(
-                    "original",
-                    &c.original,
-                ));
-                prompt.push('\n');
-                prompt.push_str(&crate::utils::foreground::wrap_xml_cdata(
-                    "corrected",
-                    &c.corrected,
-                ));
-                prompt.push_str("\n</correction>\n");
-            }
-            prompt.push_str("</learned_by_ai>\n");
-        }
+        append_correction_group(&mut prompt, "confirmed_by_user", &user_corrs);
+        append_correction_group(&mut prompt, "learned_by_ai", &ai_corrs);
         prompt.push_str("</known_corrections>");
     }
 
     if let Some(ref target_lang) = translation_target {
-        prompt.push_str("\n\n<translation_requirement>\n");
-        prompt.push_str(&crate::utils::foreground::wrap_xml_cdata(
-            "target_language",
-            target_lang,
+        prompt.push_str(&format!(
+            "\n\n<translation_requirement>\n{}\n<rule><![CDATA[先按校正规则还原原话，再把 polished 翻译成目标语言。译文使用目标语言的自然表达；技术术语、专有名词、品牌名和代码标识符保留其通用写法。]]></rule>\n</translation_requirement>",
+            wrap_xml_cdata("target_language", target_lang)
         ));
-        prompt.push_str("\n<rule><![CDATA[先按校正规则还原原话，再把 polished 翻译成目标语言。译文使用目标语言的自然表达；技术术语、专有名词、品牌名和代码标识符保留其通用写法。]]></rule>\n");
-        prompt.push_str("</translation_requirement>");
     }
 
     prompt.push_str("\n\n");
     prompt.push_str(structure_policy(polish_structure_level));
 
-    if let Some(ref custom) = custom_prompt {
-        prompt.push_str("\n\n<user_preferences priority=\"high\">\n");
-        prompt.push_str(&crate::utils::foreground::wrap_xml_cdata(
-            "preference",
-            custom,
-        ));
-        prompt.push_str("\n</user_preferences>");
-    }
-
-    if let Some(custom) = app_custom_prompt
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        prompt.push_str("\n\n<app_preferences priority=\"high\">\n");
-        prompt.push_str(&crate::utils::foreground::wrap_xml_cdata(
-            "preference",
-            custom,
-        ));
-        prompt.push_str("\n</app_preferences>");
+    for (tag, pref) in [
+        ("user_preferences", custom_prompt.as_deref()),
+        ("app_preferences", app_custom_prompt),
+    ] {
+        if let Some(custom) = pref.map(str::trim).filter(|v| !v.is_empty()) {
+            prompt.push_str(&format!(
+                "\n\n<{tag} priority=\"high\">\n{}\n</{tag}>",
+                wrap_xml_cdata("preference", custom)
+            ));
+        }
     }
 
     if include_output_contract {
         prompt.push_str("\n\n<final_instruction>\n按 <structure_policy> 校正并整理随后输入的 <asr_text>；依据不足的词保持原样，只输出指定 JSON 对象。\n</final_instruction>");
     }
-
     prompt
 }
 
@@ -425,59 +392,31 @@ pub(crate) fn ai_polish_transport_plan(
     session_id: u64,
     prefer_streaming_after_partial: bool,
 ) -> [LlmRequestOptions<'static>; 4] {
-    let stage1 = LlmRequestOptions {
-        auth_context: None,
-        stream: true,
-        json_output: true,
+    let base = LlmRequestOptions {
         reasoning_mode,
-        stream_event: Some("ai-polish-status"),
         session_id: Some(session_id),
-        web_search: false,
-        openai_fast_mode: false,
         stream_progress_timeout_secs: Some(llm_client::AI_POLISH_STREAM_PROGRESS_TIMEOUT_SECS),
         stream_total_timeout_secs: Some(AI_POLISH_STREAM_TOTAL_TIMEOUT_SECS),
+        ..Default::default()
+    };
+    let stage1 = LlmRequestOptions {
+        stream: true,
+        json_output: true,
+        stream_event: Some("ai-polish-status"),
+        ..base
     };
     let stream_nojson = LlmRequestOptions {
-        auth_context: None,
-        stream: true,
         json_output: false,
-        reasoning_mode,
-        stream_event: Some("ai-polish-status"),
-        session_id: Some(session_id),
-        web_search: false,
-        openai_fast_mode: false,
-        stream_progress_timeout_secs: Some(llm_client::AI_POLISH_STREAM_PROGRESS_TIMEOUT_SECS),
-        stream_total_timeout_secs: Some(AI_POLISH_STREAM_TOTAL_TIMEOUT_SECS),
+        ..stage1
     };
     let nostream_json = LlmRequestOptions {
-        auth_context: None,
-        stream: false,
         json_output: true,
-        reasoning_mode,
-        stream_event: None,
-        session_id: Some(session_id),
-        web_search: false,
-        openai_fast_mode: false,
-        stream_progress_timeout_secs: Some(llm_client::AI_POLISH_STREAM_PROGRESS_TIMEOUT_SECS),
-        stream_total_timeout_secs: Some(AI_POLISH_STREAM_TOTAL_TIMEOUT_SECS),
+        ..base
     };
-    let nostream_nojson = LlmRequestOptions {
-        auth_context: None,
-        stream: false,
-        json_output: false,
-        reasoning_mode,
-        stream_event: None,
-        session_id: Some(session_id),
-        web_search: false,
-        openai_fast_mode: false,
-        stream_progress_timeout_secs: Some(llm_client::AI_POLISH_STREAM_PROGRESS_TIMEOUT_SECS),
-        stream_total_timeout_secs: Some(AI_POLISH_STREAM_TOTAL_TIMEOUT_SECS),
-    };
-
     if prefer_streaming_after_partial {
-        [stage1, stream_nojson, nostream_json, nostream_nojson]
+        [stage1, stream_nojson, nostream_json, base]
     } else {
-        [stage1, nostream_json, stream_nojson, nostream_nojson]
+        [stage1, nostream_json, stream_nojson, base]
     }
 }
 
@@ -502,13 +441,13 @@ async fn send_llm_request_with_transport_fallback(
     session_id: u64,
     emit_status: bool,
 ) -> Result<String, String> {
-    let (reasoning_mode, fast_mode) = state.with_profile(|profile| {
+    let (reasoning_mode, fast_mode) = state.with_profile(|p| {
         (
-            profile.llm_provider.polish_reasoning_mode(),
-            profile.llm_provider.openai_fast_mode,
+            p.llm_provider.polish_reasoning_mode(),
+            p.llm_provider.openai_fast_mode,
         )
     });
-    let apply_fast = |mut stage: LlmRequestOptions<'static>| {
+    let prepare_stage = |mut stage: LlmRequestOptions<'static>| {
         stage.openai_fast_mode = fast_mode;
         if !emit_status {
             stage.stream_event = None;
@@ -520,7 +459,7 @@ async fn send_llm_request_with_transport_fallback(
     };
     let _ = state.take_ai_polish_stream_started(session_id);
     let [stage1, _, _, _] = ai_polish_transport_plan(reasoning_mode, session_id, false);
-    let stage1 = apply_fast(stage1);
+    let stage1 = prepare_stage(stage1);
     match send_ai_polish_request(
         state,
         endpoint,
@@ -537,39 +476,30 @@ async fn send_llm_request_with_transport_fallback(
             let _ = state.take_ai_polish_stream_started(session_id);
             return Ok(content);
         }
-        Err(err) => {
+        Err(err)
             if llm_client::is_empty_llm_response_error(&err)
-                || llm_client::is_terminal_provider_error(&err)
-            {
-                let _ = state.take_ai_polish_stream_started(session_id);
-                log::warn!(
-                    "AI 润色 {} 遇到不可通过传输回退恢复的错误: {}",
-                    ai_polish_transport_label(&stage1),
-                    err
-                );
-                return Err(err);
-            }
+                || llm_client::is_terminal_provider_error(&err) =>
+        {
+            let _ = state.take_ai_polish_stream_started(session_id);
             log::warn!(
-                "AI 润色 {} 失败: {}",
-                ai_polish_transport_label(&stage1),
-                err
+                "AI 润色 {} 遇到不可通过传输回退恢复的错误: {err}",
+                ai_polish_transport_label(&stage1)
             );
+            return Err(err);
+        }
+        Err(err) => {
+            log::warn!("AI 润色 {} 失败: {err}", ai_polish_transport_label(&stage1));
             if emit_status {
                 emit_polish_status(app_handle, "fallback", "", "", &err, session_id);
             }
         }
     }
 
-    let prefer_streaming_after_partial = state.take_ai_polish_stream_started(session_id);
-    let [_, stage2, stage3, stage4] =
-        ai_polish_transport_plan(reasoning_mode, session_id, prefer_streaming_after_partial);
-    for (index, stage) in [stage2, stage3, stage4]
-        .into_iter()
-        .map(apply_fast)
-        .enumerate()
-    {
-        let is_last_stage = index == 2;
-        let stage_label = ai_polish_transport_label(&stage);
+    let prefer_streaming = state.take_ai_polish_stream_started(session_id);
+    let [_, s2, s3, s4] = ai_polish_transport_plan(reasoning_mode, session_id, prefer_streaming);
+    for (index, stage) in [s2, s3, s4].into_iter().map(prepare_stage).enumerate() {
+        let is_last = index == 2;
+        let label = ai_polish_transport_label(&stage);
         match send_ai_polish_request(
             state,
             endpoint,
@@ -577,11 +507,7 @@ async fn send_llm_request_with_transport_fallback(
             system_prompt,
             user_input,
             user_content_len,
-            if stage.stream && emit_status {
-                Some(app_handle)
-            } else {
-                None
-            },
+            (stage.stream && emit_status).then_some(app_handle),
             stage,
         )
         .await
@@ -596,48 +522,35 @@ async fn send_llm_request_with_transport_fallback(
             {
                 let _ = state.take_ai_polish_stream_started(session_id);
                 log::warn!(
-                    "AI 润色 {} 遇到不可通过传输回退恢复的错误，停止剩余 fallback: {}",
-                    stage_label,
-                    err
+                    "AI 润色 {label} 遇到不可通过传输回退恢复的错误，停止剩余 fallback: {err}"
                 );
                 return Err(err);
             }
-            Err(err) if stage.json_output => {
-                if !llm_provider::looks_like_json_output_unsupported_error(&err) {
-                    let _ = state.take_ai_polish_stream_started(session_id);
-                    return Err(format!("AI 润色 {} 失败: {}", stage_label, err));
-                }
-
-                log::warn!("AI 润色确认 JSON 格式不被支持，降级到 prompt 约束: {}", err);
-                if emit_status {
-                    emit_polish_status(
-                        app_handle,
-                        "fallback",
-                        "",
-                        "",
-                        "当前模型不支持 response_format，已自动降级重试",
-                        session_id,
-                    );
-                }
-                if is_last_stage {
-                    let _ = state.take_ai_polish_stream_started(session_id);
-                    return Err(format!("所有传输策略均失败: {}", err));
-                }
+            Err(err)
+                if stage.json_output
+                    && !llm_provider::looks_like_json_output_unsupported_error(&err) =>
+            {
+                let _ = state.take_ai_polish_stream_started(session_id);
+                return Err(format!("AI 润色 {label} 失败: {err}"));
             }
             Err(err) => {
-                if is_last_stage {
-                    let _ = state.take_ai_polish_stream_started(session_id);
-                    return Err(format!("所有传输策略均失败: {}", err));
+                let msg = if stage.json_output {
+                    log::warn!("AI 润色确认 JSON 格式不被支持，降级到 prompt 约束: {err}");
+                    "当前模型不支持 response_format，已自动降级重试"
+                } else {
+                    log::warn!("AI 润色 {label} 失败，继续回退: {err}");
+                    err.as_str()
+                };
+                if emit_status && (stage.json_output || !is_last) {
+                    emit_polish_status(app_handle, "fallback", "", "", msg, session_id);
                 }
-
-                log::warn!("AI 润色 {} 失败，继续回退: {}", stage_label, err);
-                if emit_status {
-                    emit_polish_status(app_handle, "fallback", "", "", &err, session_id);
+                if is_last {
+                    let _ = state.take_ai_polish_stream_started(session_id);
+                    return Err(format!("所有传输策略均失败: {err}"));
                 }
             }
         }
     }
-
     unreachable!("transport fallback plan must always end in a return")
 }
 
@@ -678,10 +591,9 @@ async fn send_llm_request_with_fallback(
                 && llm_provider::looks_like_image_input_unsupported_error(&err) =>
         {
             log::warn!(
-                "当前 AI 润色模型不支持图片输入，回退到纯文本请求: provider={}, model={}, err={}",
+                "当前 AI 润色模型不支持图片输入，回退到纯文本请求: provider={}, model={}, err={err}",
                 endpoint.provider,
-                endpoint.model,
-                err
+                endpoint.model
             );
             state.set_assistant_image_support(cache_key, false);
             if emit_status {
@@ -694,35 +606,16 @@ async fn send_llm_request_with_fallback(
                     session_id,
                 );
             }
-
-            let fallback_text = match screen_vision_service::describe_images(
+            let fallback_text = screen_vision_service::fallback_text_after_image_rejection(
                 state,
                 app_handle,
                 &user_input.images,
+                &user_input.text,
+                "AI 润色视觉服务失败，已继续处理文字，但未使用屏幕上下文。请检查视觉服务设置。",
+                Some(session_id),
             )
-            .await
-            {
-                Ok(description) => {
-                    log::info!("AI 润色已通过视觉代理保留屏幕上下文");
-                    screen_vision_service::with_screen_description(&user_input.text, &description)
-                }
-                Err(vision_err) => {
-                    log::warn!(
-                        "AI 润色视觉代理不可用，继续无屏幕上下文请求: {}",
-                        vision_err
-                    );
-                    llm_client::emit_api_warning(
-                            app_handle,
-                            "AI 润色视觉服务失败，已继续处理文字，但未使用屏幕上下文。请检查视觉服务设置。",
-                            Some(session_id),
-                        );
-                    screen_vision_service::without_screen_context(&user_input.text)
-                }
-            };
-            let fallback_input = llm_client::LlmUserInput {
-                text: fallback_text,
-                images: Vec::new(),
-            };
+            .await;
+            let fallback_input = llm_client::LlmUserInput::from(fallback_text.as_str());
             send_llm_request_with_transport_fallback(
                 state,
                 endpoint,
@@ -825,6 +718,37 @@ fn passthrough_unless_required(
     }
 }
 
+fn resolve_jev_gate_state(
+    state: &AppState,
+    overrides: &PolishOverrides,
+    config: &JevConfig,
+) -> Option<(bool, bool, bool)> {
+    if !overrides.allow_jev_gate || overrides.require_execution {
+        return None;
+    }
+    let (route_enabled, screen_routing, configured_provider, profile_translation) = state
+        .with_profile(|p| {
+            (
+                p.jev.enabled,
+                p.jev.screen_routing,
+                p.jev.provider,
+                p.translation_target.clone(),
+            )
+        });
+    if configured_provider != config.provider {
+        return None;
+    }
+    let translation_enabled = overrides
+        .translation_target
+        .as_ref()
+        .map_or(profile_translation.is_some(), Option::is_some);
+    Some((
+        route_enabled && !translation_enabled,
+        screen_routing,
+        translation_enabled,
+    ))
+}
+
 pub(crate) async fn evaluate_polish_gate(
     state: &AppState,
     text: &str,
@@ -833,31 +757,9 @@ pub(crate) async fn evaluate_polish_gate(
     api_key: &str,
     endpoint_override: Option<String>,
 ) -> Result<Option<PolishOutcome>, String> {
-    if !overrides.allow_jev_gate || overrides.require_execution {
+    let Some((true, _, _)) = resolve_jev_gate_state(state, overrides, config) else {
         return Ok(None);
-    }
-
-    let (enabled, configured_provider, profile_translation_target) =
-        state.with_profile(|profile| {
-            (
-                profile.jev.enabled,
-                profile.jev.provider,
-                profile.translation_target.clone(),
-            )
-        });
-    if !enabled || configured_provider != config.provider {
-        return Ok(None);
-    }
-
-    let translation_enabled = match overrides.translation_target.as_ref() {
-        Some(Some(_)) => true,
-        Some(None) => false,
-        None => profile_translation_target.is_some(),
     };
-    if translation_enabled {
-        return Ok(None);
-    }
-
     let policy = build_jev_policy(
         state,
         text,
@@ -891,29 +793,11 @@ async fn evaluate_polish_expansion(
     api_key: &str,
     endpoint_override: Option<&str>,
 ) -> Result<Option<JevPolishDecision>, String> {
-    if !overrides.allow_jev_gate || overrides.require_execution {
+    let Some((route_enabled_for_request, screen_routing, _)) =
+        resolve_jev_gate_state(state, overrides, config)
+    else {
         return Ok(None);
-    }
-
-    let (route_enabled, screen_routing, configured_provider, profile_translation_target) = state
-        .with_profile(|profile| {
-            (
-                profile.jev.enabled,
-                profile.jev.screen_routing,
-                profile.jev.provider,
-                profile.translation_target.clone(),
-            )
-        });
-    if configured_provider != config.provider {
-        return Ok(None);
-    }
-
-    let translation_enabled = match overrides.translation_target.as_ref() {
-        Some(Some(_)) => true,
-        Some(None) => false,
-        None => profile_translation_target.is_some(),
     };
-    let route_enabled_for_request = route_enabled && !translation_enabled;
     let requested_screen = overrides
         .screen_context_enabled
         .unwrap_or_else(|| state.with_profile(UserProfile::screen_context_enabled));
@@ -1498,199 +1382,77 @@ async fn build_polish_user_input(
 ) -> PreparedPolishUserInput {
     let screen_context_enabled = screen_context_override
         .unwrap_or_else(|| state.with_profile(UserProfile::screen_context_enabled));
-    let cache_key = llm_provider::image_support_cache_key(endpoint);
-    let cached_image_support = state.assistant_image_support(&cache_key);
-    let probed_image_support = if screen_context_enabled && cached_image_support.is_none() {
-        let probe_start = std::time::Instant::now();
-        let support = llm_provider::probe_image_support_from_provider_metadata(
-            &state.http_client,
-            endpoint,
-            api_key,
-        )
-        .await;
-        let probe_elapsed_ms = probe_start.elapsed().as_millis();
-        if let Some(supported) = support {
-            state.set_assistant_image_support(cache_key.clone(), supported);
-            log::info!(
-                "根据模型元数据识别 AI 润色图片输入支持 ({}ms): provider={}, model={}, supported={}",
-                probe_elapsed_ms,
-                endpoint.provider,
-                endpoint.model,
-                supported
-            );
-        } else {
-            log::info!(
-                "AI 润色图片输入支持探测未得到结论 ({}ms): provider={}, model={}",
-                probe_elapsed_ms,
-                endpoint.provider,
-                endpoint.model
-            );
-        }
-        support
-    } else {
-        None
-    };
-    let effective_image_support = grok_build_oauth_service::resolve_image_support_for_request(
+    let (images, screen_context_description, _) = screen_vision_service::prepare_screen_context(
+        state,
+        app_handle,
+        endpoint,
         api_key,
-        cached_image_support.or(probed_image_support),
+        screen_context_enabled,
+        None,
+        || {
+            screen_context_foreground.is_none()
+                || crate::utils::foreground::get_foreground_app().as_ref()
+                    == screen_context_foreground
+        },
+        crate::services::screen_capture_service::capture_full_screen_context_async,
+        "AI 润色屏幕截图失败，已继续处理文字，但未使用屏幕上下文。",
+        "AI 润色视觉服务失败，已继续处理文字，但未使用屏幕上下文。请检查视觉服务设置。",
+        Some(session_id),
+    )
+    .await;
+    let base = build_user_content(
+        text,
+        !images.is_empty() || screen_context_description.is_some(),
+        app_context_override,
     );
-    if grok_build_oauth_service::is_grok_build_oauth_origin_auth(api_key)
-        && effective_image_support == Some(false)
-        && cached_image_support.is_none()
-        && probed_image_support.is_none()
-    {
-        log::info!(
-            "Grok Build OAuth 未确认图片输入能力，跳过屏幕截图以降低润色延迟: provider={}, model={}",
-            endpoint.provider,
-            endpoint.model
-        );
-    }
-    let screen_vision_enabled = screen_vision_service::is_enabled(state);
-
-    let foreground_still_matches = || {
-        screen_context_foreground.is_none()
-            || crate::utils::foreground::get_foreground_app().as_ref() == screen_context_foreground
+    let user_text = match screen_context_description.as_deref() {
+        Some(desc) => screen_vision_service::with_screen_description(&base, desc),
+        None => base,
     };
-    let images = if screen_context_enabled
-        && (effective_image_support != Some(false) || screen_vision_enabled)
-        && foreground_still_matches()
-    {
-        let capture_start = std::time::Instant::now();
-        match screen_capture_service::capture_full_screen_context_async().await {
-            Ok(captured) if foreground_still_matches() => {
-                let capture_elapsed_ms = capture_start.elapsed().as_millis();
-                if !captured.is_empty() {
-                    log::info!(
-                        "AI 润色已附带屏幕截图上下文 ({}ms): {} 张",
-                        capture_elapsed_ms,
-                        captured.len()
-                    );
-                } else {
-                    log::info!(
-                        "AI 润色屏幕截图上下文为空 ({}ms)，继续纯文本请求",
-                        capture_elapsed_ms
-                    );
-                }
-                captured
-                    .into_iter()
-                    .map(|image| LlmImageInput {
-                        mime_type: image.mime_type,
-                        data_base64: image.data_base64,
-                    })
-                    .collect::<Vec<_>>()
-            }
-            Ok(_) => {
-                log::warn!("AI 润色截图后前台窗口已变化，丢弃截图并继续纯文本请求");
-                Vec::new()
-            }
-            Err(err) => {
-                log::warn!("截取 AI 润色屏幕上下文失败，继续纯文本请求: {}", err);
-                llm_client::emit_api_warning(
-                    app_handle,
-                    "AI 润色屏幕截图失败，已继续处理文字，但未使用屏幕上下文。",
-                    Some(session_id),
-                );
-                Vec::new()
-            }
-        }
-    } else {
-        if screen_context_enabled
-            && effective_image_support != Some(false)
-            && !foreground_still_matches()
-        {
-            log::warn!("AI 润色截图前前台窗口已变化，跳过截图并继续纯文本请求");
-        }
-        if screen_context_enabled
-            && effective_image_support == Some(false)
-            && !screen_vision_enabled
-        {
-            log::info!(
-                "当前 AI 润色模型不支持图片输入且视觉代理已关闭，跳过屏幕截图上下文: provider={}, model={}",
-                endpoint.provider,
-                endpoint.model
-            );
-        }
-        Vec::new()
-    };
-
-    if effective_image_support == Some(false) && !images.is_empty() {
-        let base_text = build_user_content(text, true, app_context_override);
-        return match screen_vision_service::describe_images(state, app_handle, &images).await {
-            Ok(description) => PreparedPolishUserInput {
-                input: llm_client::LlmUserInput {
-                    text: screen_vision_service::with_screen_description(&base_text, &description),
-                    images: Vec::new(),
-                },
-                screen_context_description: Some(description),
-            },
-            Err(err) => {
-                log::warn!("AI 润色视觉代理读取失败，继续无屏幕上下文请求: {}", err);
-                llm_client::emit_api_warning(
-                    app_handle,
-                    "AI 润色视觉服务失败，已继续处理文字，但未使用屏幕上下文。请检查视觉服务设置。",
-                    Some(session_id),
-                );
-                PreparedPolishUserInput {
-                    input: llm_client::LlmUserInput {
-                        text: screen_vision_service::without_screen_context(&base_text),
-                        images: Vec::new(),
-                    },
-                    screen_context_description: None,
-                }
-            }
-        };
-    }
-
     PreparedPolishUserInput {
         input: llm_client::LlmUserInput {
-            text: build_user_content(text, !images.is_empty(), app_context_override),
+            text: user_text,
             images,
         },
-        screen_context_description: None,
+        screen_context_description,
     }
 }
 
 fn strip_markdown_code_block(s: &str) -> String {
     let trimmed = s.trim().trim_start_matches('\u{feff}');
-    if trimmed.starts_with("```") {
-        let after_first_line = match trimmed.find('\n') {
-            Some(pos) => &trimmed[pos + 1..],
-            None => return trimmed.to_string(),
-        };
-
-        let content = after_first_line.trim_end();
-        if let Some(stripped) = content.strip_suffix("```") {
-            return stripped.trim().to_string();
-        }
-        return content.to_string();
+    if let Some(after) = trimmed
+        .starts_with("```")
+        .then(|| trimmed.find('\n'))
+        .flatten()
+    {
+        let content = trimmed[after + 1..].trim_end();
+        return content
+            .strip_suffix("```")
+            .map_or(content, str::trim)
+            .to_string();
     }
     trimmed.to_string()
 }
 
 fn strip_cdata_wrapper(s: &str) -> String {
-    let trimmed = s.trim();
-    if let Some(inner) = trimmed
-        .strip_prefix("<![CDATA[")
-        .and_then(|value| value.strip_suffix("]]>"))
-    {
-        return inner.trim().to_string();
-    }
-    trimmed.to_string()
+    let t = s.trim();
+    t.strip_prefix("<![CDATA[")
+        .and_then(|v| v.strip_suffix("]]>"))
+        .map_or(t, str::trim)
+        .to_string()
 }
 
 fn strip_xml_wrapper(s: &str) -> String {
-    let trimmed = s.trim();
+    let t = s.trim();
     for tag in ["output", "response", "result"] {
-        let prefix = format!("<{tag}>");
-        let suffix = format!("</{tag}>");
-        if let Some(inner) = trimmed
-            .strip_prefix(&prefix)
-            .and_then(|value| value.strip_suffix(&suffix))
+        if let Some(inner) = t
+            .strip_prefix(&format!("<{tag}>"))
+            .and_then(|v| v.strip_suffix(&format!("</{tag}>")))
         {
             return inner.trim().to_string();
         }
     }
-    trimmed.to_string()
+    t.to_string()
 }
 
 fn extract_json_segment(s: &str) -> Option<String> {
@@ -1701,33 +1463,25 @@ fn extract_json_segment(s: &str) -> Option<String> {
             '[' => ']',
             _ => continue,
         };
-
-        let mut depth = 0usize;
-        let mut in_string = false;
-        let mut escaped = false;
-
+        let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
         for &(offset, ch) in &chars[index..] {
             if in_string {
                 if escaped {
                     escaped = false;
-                    continue;
-                }
-                match ch {
-                    '\\' => escaped = true,
-                    '"' => in_string = false,
-                    _ => {}
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
                 }
                 continue;
             }
-
             match ch {
                 '"' => in_string = true,
                 c if c == start_char => depth += 1,
                 c if c == matching => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        let end = offset + ch.len_utf8();
-                        return Some(s[start_offset..end].trim().to_string());
+                        return Some(s[start_offset..offset + ch.len_utf8()].trim().to_string());
                     }
                 }
                 _ => {}
@@ -1746,40 +1500,28 @@ fn normalize_structured_payload(raw: &str) -> String {
         }
         normalized = next;
     }
-
     extract_json_segment(&normalized).unwrap_or(normalized)
 }
 
-fn structured_response_from_value(value: serde_json::Value) -> Option<StructuredResponse> {
-    match value {
-        serde_json::Value::Object(_) => serde_json::from_value(value).ok(),
-        serde_json::Value::Array(items) => items
+fn parse_normalized_json(raw: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(&normalize_structured_payload(raw)).ok()
+}
+
+fn parse_structured_response(raw: &str) -> Option<StructuredResponse> {
+    match parse_normalized_json(raw)? {
+        Value::Object(m) => serde_json::from_value(Value::Object(m)).ok(),
+        Value::Array(items) => items
             .into_iter()
-            .find_map(|item| serde_json::from_value::<StructuredResponse>(item).ok()),
+            .find_map(|i| serde_json::from_value(i).ok()),
         _ => None,
     }
 }
 
-fn parse_structured_response(raw: &str) -> Option<StructuredResponse> {
-    let json_content = normalize_structured_payload(raw);
-    let value = serde_json::from_str::<serde_json::Value>(&json_content).ok()?;
-    structured_response_from_value(value)
-}
-
 fn extract_edit_result(raw: &str) -> Option<String> {
-    let json_content = normalize_structured_payload(raw);
-    let value = serde_json::from_str::<serde_json::Value>(&json_content).ok()?;
-
-    match value {
-        serde_json::Value::Object(map) => map
-            .get("result")
-            .and_then(|value| value.as_str())
-            .map(String::from),
-        serde_json::Value::Array(items) => items.into_iter().find_map(|item| {
-            item.get("result")
-                .and_then(|value| value.as_str())
-                .map(String::from)
-        }),
+    let extract = |v: &Value| v.get("result")?.as_str().map(String::from);
+    match parse_normalized_json(raw)? {
+        v @ Value::Object(_) => extract(&v),
+        Value::Array(items) => items.iter().find_map(extract),
         _ => None,
     }
 }

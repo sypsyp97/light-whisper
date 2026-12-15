@@ -63,20 +63,15 @@ fn endpoint_for_request(
     let Some(provider) = request.provider.as_deref() else {
         return saved.ok_or_else(|| "模型配置不完整，请选择服务商和模型。".into());
     };
-    let custom = config
-        .custom_providers
-        .iter()
-        .find(|item| item.id == provider);
+    let custom = config.custom_providers.iter().find(|i| i.id == provider);
     if !LlmProviderConfig::is_builtin_provider(provider) && custom.is_none() {
         return Err("服务商配置已变化，请重新选择后测试。".into());
     }
-    let saved = saved
-        .as_ref()
-        .filter(|endpoint| endpoint.provider == provider);
+    let saved = saved.as_ref().filter(|e| e.provider == provider);
     let base_url = request
         .base_url
         .as_deref()
-        .or(custom.map(|item| item.base_url.as_str()))
+        .or(custom.map(|i| i.base_url.as_str()))
         .or_else(|| {
             (provider == "custom")
                 .then_some(config.custom_base_url.as_deref())
@@ -88,10 +83,10 @@ fn endpoint_for_request(
         request
             .model
             .as_deref()
-            .or(saved.map(|endpoint| endpoint.model.as_str()))
-            .or(custom.map(|item| item.model.as_str())),
+            .or(saved.map(|e| e.model.as_str()))
+            .or(custom.map(|i| i.model.as_str())),
         custom
-            .map(|item| item.api_format.clone())
+            .map(|i| i.api_format.clone())
             .unwrap_or(ApiFormat::OpenaiCompat),
     );
     let url = reqwest::Url::parse(&endpoint.api_url).map_err(|_| "API 地址无效。".to_string())?;
@@ -114,27 +109,28 @@ pub async fn test_model_connection(
     let started = Instant::now();
     let model = match request.target {
         ModelConnectionTarget::Decision => {
-            let mut config = state.with_profile(|profile| profile.jev.clone());
+            let mut config = state.with_profile(|p| p.jev.clone());
             if let Some(provider) = &request.provider {
                 config.provider =
                     serde_json::from_value::<JevProvider>(serde_json::json!(provider))
                         .map_err(|_| "未知的决策模型服务商。".to_string())?;
             }
-            let mut connection = jev_service::connection_for(&config, config.provider);
+            let mut conn = jev_service::connection_for(&config, config.provider);
             if let Some(url) = request.base_url {
-                connection.base_url = url;
+                conn.base_url = url;
             }
             if let Some(model) = request.model {
-                connection.model = model;
+                conn.model = model;
             }
-            let connection = jev_service::validate_connection(connection)?;
-            config.connections.insert(config.provider, connection);
+            let conn = jev_service::validate_connection(conn)?;
+            let model = conn.model.clone();
+            config.connections.insert(config.provider, conn);
             let key = match request.api_key {
                 Some(key) => key,
                 None => jev_service::load_api_key_for_provider(&app_handle, config.provider)?,
             };
             model_connection::probe_decision(&state.http_client, &config, &key).await?;
-            jev_service::connection_for(&config, config.provider).model
+            model
         }
         ModelConnectionTarget::Asr => test_asr(&app_handle, state.inner(), &request).await?,
         _ => {
@@ -199,16 +195,10 @@ async fn asr_snapshot(
     state: &AppState,
     request: &ModelConnectionRequest,
 ) -> Result<AsrConnection, String> {
-    use crate::services::glm_asr_service;
     use crate::utils::paths;
-
     let _configuration = state.engine.funasr_lifecycle_op.lock().await;
     let engine = paths::read_engine_config();
-    if request
-        .engine
-        .as_deref()
-        .is_some_and(|expected| expected != engine)
-    {
+    if request.engine.as_deref().is_some_and(|e| e != engine) {
         return Err("语音引擎已切换，请重新测试。".into());
     }
     let base_url = match engine.as_str() {
@@ -220,7 +210,7 @@ async fn asr_snapshot(
         && request
             .base_url
             .as_deref()
-            .is_some_and(|url| url.trim().trim_end_matches('/') != base_url.trim_end_matches('/'))
+            .is_some_and(|u| u.trim().trim_end_matches('/') != base_url.trim_end_matches('/'))
     {
         return Err("语音服务区域已变化，请等待设置加载后重试。".into());
     }
@@ -229,7 +219,7 @@ async fn asr_snapshot(
             .model
             .clone()
             .unwrap_or_else(paths::read_alibaba_model),
-        "glm-asr" => glm_asr_service::GLM_ASR_MODEL.to_string(),
+        "glm-asr" => crate::services::glm_asr_service::GLM_ASR_MODEL.to_string(),
         _ => engine.clone(),
     };
     let api_key = request
@@ -249,41 +239,36 @@ async fn test_asr(
     state: &AppState,
     request: &ModelConnectionRequest,
 ) -> Result<String, String> {
-    use crate::services::funasr_service;
-    use crate::state::RecordingPhase;
-    use crate::utils::paths;
-
     if state.recording.recording.lock().is_some()
         || state
             .recording
             .snapshot()
-            .is_some_and(|snapshot| snapshot.phase == RecordingPhase::Processing)
+            .is_some_and(|s| s.phase == crate::state::RecordingPhase::Processing)
     {
         return Err("录音或处理尚未结束，请稍后测试语音模型。".into());
     }
-    let connection = asr_snapshot(state, request).await?;
-    if paths::is_online_engine(&connection.engine) {
+    let conn = asr_snapshot(state, request).await?;
+    if crate::utils::paths::is_online_engine(&conn.engine) {
         model_connection::probe_online_asr(
             &state.http_client,
-            &connection.engine,
-            &connection.base_url,
-            &connection.model,
-            &connection.api_key,
+            &conn.engine,
+            &conn.base_url,
+            &conn.model,
+            &conn.api_key,
         )
         .await?;
-        Ok(connection.model)
     } else {
         if !state.is_funasr_ready() {
             return Err("本地语音模型尚未就绪，请等待模型加载，或重试模型加载后再测试。".into());
         }
-        let result = funasr_service::probe_model(state, &connection.engine, app_handle)
+        let result = crate::services::funasr_service::probe_model(state, &conn.engine, app_handle)
             .await
-            .map_err(|error| model_connection::connection_error(&error.to_string()))?;
+            .map_err(|e| model_connection::connection_error(&e.to_string()))?;
         if !result.success || result.text.trim().is_empty() {
             return Err("本地模型未能识别内置测试语音，请检查模型文件和设备状态。".into());
         }
-        Ok(connection.model)
     }
+    Ok(conn.model)
 }
 
 #[cfg(test)]

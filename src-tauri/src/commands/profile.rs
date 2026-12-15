@@ -65,6 +65,34 @@ pub async fn submit_user_correction(
     Ok(())
 }
 
+async fn send_profile_json_llm_request(
+    app_handle: &tauri::AppHandle,
+    state: &AppState,
+    config: &LlmProviderConfig,
+    endpoint: &llm_provider::LlmEndpoint,
+    api_key: &str,
+    system: &str,
+    prompt: &str,
+) -> Result<String, String> {
+    let opts = LlmRequestOptions {
+        auth_context: Some((app_handle, state)),
+        json_output: true,
+        reasoning_mode: config.polish_reasoning_mode(),
+        ..Default::default()
+    };
+    let body = llm_client::build_llm_body(endpoint, system, &LlmUserInput::from(prompt), opts);
+    llm_client::send_llm_request(
+        &state.http_client,
+        endpoint,
+        api_key,
+        &body,
+        prompt.len(),
+        None,
+        opts,
+    )
+    .await
+}
+
 async fn extract_corrections_via_llm(
     app_handle: &tauri::AppHandle,
     state: &AppState,
@@ -85,15 +113,13 @@ async fn extract_corrections_via_llm(
     )
     .await
     {
-        Ok(api_key) => api_key,
+        Ok(api_key) if !api_key.is_empty() => api_key,
+        Ok(_) => return Vec::new(),
         Err(err) => {
             log::warn!("用户纠错 LLM 鉴权解析失败: {}", err);
             return Vec::new();
         }
     };
-    if api_key.is_empty() {
-        return Vec::new();
-    }
 
     let prompt = if let Some(raw) = raw_original.filter(|value| !value.trim().is_empty()) {
         format!(
@@ -118,29 +144,14 @@ async fn extract_corrections_via_llm(
         )
     };
 
-    let system = "你是文本差异提取工具，只输出 JSON。";
-    let opts = LlmRequestOptions {
-        auth_context: Some((app_handle, state)),
-        json_output: true,
-        reasoning_mode: config.polish_reasoning_mode(),
-        ..Default::default()
-    };
-
-    let body = llm_client::build_llm_body(
-        &endpoint,
-        system,
-        &LlmUserInput::from(prompt.as_str()),
-        opts,
-    );
-
-    let raw = match llm_client::send_llm_request(
-        &state.http_client,
+    let raw = match send_profile_json_llm_request(
+        app_handle,
+        state,
+        &config,
         &endpoint,
         &api_key,
-        &body,
-        prompt.len(),
-        None,
-        opts,
+        "你是文本差异提取工具，只输出 JSON。",
+        &prompt,
     )
     .await
     {
@@ -162,41 +173,42 @@ async fn extract_corrections_via_llm(
     let pairs = parse_correction_pairs(raw);
     if pairs.is_empty() {
         log::info!("LLM 未提取到词级纠错，回退到本地 diff 学习");
-        Vec::new()
     } else {
         log::info!("LLM 提取到 {} 条用户纠错", pairs.len());
-        pairs
     }
+    pairs
 }
 
-fn parse_correction_pairs(raw: &str) -> Vec<(String, String)> {
-    let extract = |arr: &[serde_json::Value]| -> Vec<(String, String)> {
-        arr.iter()
-            .filter_map(|item| {
-                let from = item["from"].as_str()?;
-                let to = item["to"].as_str()?;
-                (!from.is_empty() && !to.is_empty() && from != to)
-                    .then(|| (from.to_string(), to.to_string()))
-            })
-            .collect()
-    };
-
+fn parse_json_array_items<T>(
+    raw: &str,
+    extract: impl Fn(&[serde_json::Value]) -> Vec<T>,
+) -> Vec<T> {
     if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(raw) {
         return extract(&arr);
     }
-    if let Ok(obj) = serde_json::from_str::<serde_json::Value>(raw) {
-        if let Some(map) = obj.as_object() {
-            for val in map.values() {
-                if let Some(arr) = val.as_array() {
-                    let pairs = extract(arr);
-                    if !pairs.is_empty() {
-                        return pairs;
-                    }
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) {
+        for val in map.values() {
+            if let Some(arr) = val.as_array() {
+                let items = extract(arr);
+                if !items.is_empty() {
+                    return items;
                 }
             }
         }
     }
     Vec::new()
+}
+
+fn parse_correction_pairs(raw: &str) -> Vec<(String, String)> {
+    parse_json_array_items(raw, |arr| {
+        arr.iter()
+            .filter_map(|item| {
+                let (from, to) = (item["from"].as_str()?, item["to"].as_str()?);
+                (!from.is_empty() && !to.is_empty() && from != to)
+                    .then(|| (from.to_string(), to.to_string()))
+            })
+            .collect()
+    })
 }
 
 #[tauri::command]
@@ -415,13 +427,8 @@ pub async fn set_screen_vision_config(
     provider: Option<String>,
     model: Option<String>,
 ) -> Result<(), String> {
-    let provider = provider
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let model = model
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-
+    let provider = normalize_optional_string_update(provider);
+    let model = normalize_optional_string_update(model);
     if enabled {
         let valid = state.with_profile(|profile| {
             let mut config = profile.llm_provider.clone();
@@ -434,7 +441,6 @@ pub async fn set_screen_vision_config(
             return Err("请选择有效的视觉模型供应商和模型".to_string());
         }
     }
-
     profile_service::update_profile_and_schedule(state.inner(), |profile| {
         profile.llm_provider.screen_vision_enabled = enabled;
         if provider.is_some() {
@@ -447,18 +453,22 @@ pub async fn set_screen_vision_config(
     Ok(())
 }
 
+fn require_vision_provider(provider: &str) -> Result<&str, String> {
+    let provider = provider.trim();
+    if provider.is_empty() {
+        return Err("视觉模型供应商不能为空".to_string());
+    }
+    Ok(provider)
+}
+
 #[tauri::command]
 pub async fn get_screen_vision_api_key(
     app_handle: tauri::AppHandle,
     provider: String,
 ) -> Result<String, String> {
-    let provider = provider.trim();
-    if provider.is_empty() {
-        return Err("视觉模型供应商不能为空".to_string());
-    }
     Ok(llm_provider::load_api_key_for_provider(
         &app_handle,
-        provider,
+        require_vision_provider(&provider)?,
     ))
 }
 
@@ -468,11 +478,7 @@ pub async fn set_screen_vision_api_key(
     provider: String,
     api_key: String,
 ) -> Result<(), String> {
-    let provider = provider.trim();
-    if provider.is_empty() {
-        return Err("视觉模型供应商不能为空".to_string());
-    }
-    let keyring_user = llm_provider::keyring_user_for_provider(provider);
+    let keyring_user = llm_provider::keyring_user_for_provider(require_vision_provider(&provider)?);
     llm_provider::save_or_delete_api_key(&app_handle, &keyring_user, api_key.trim())
 }
 
@@ -634,42 +640,35 @@ pub async fn update_custom_provider(
     model: Option<String>,
     api_format: Option<ApiFormat>,
 ) -> Result<(), String> {
-    let normalized_name = match name.as_deref() {
-        Some(n) => Some(validate_provider_name(n)?),
-        None => None,
-    };
-    let normalized_url = match base_url.as_deref() {
-        Some(u) => Some(validate_provider_base_url(u)?),
-        None => None,
-    };
-    let normalized_model = match model.as_deref() {
-        Some(m) => Some(validate_provider_model(m)?),
-        None => None,
-    };
+    let normalized_name = name.as_deref().map(validate_provider_name).transpose()?;
+    let normalized_url = base_url
+        .as_deref()
+        .map(validate_provider_base_url)
+        .transpose()?;
+    let normalized_model = model.as_deref().map(validate_provider_model).transpose()?;
 
     let found = profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        if let Some(cp) = profile
+        let Some(cp) = profile
             .llm_provider
             .custom_providers
             .iter_mut()
             .find(|p| p.id == id)
-        {
-            if let Some(n) = &normalized_name {
-                cp.name = n.clone();
-            }
-            if let Some(u) = &normalized_url {
-                cp.base_url = u.clone();
-            }
-            if let Some(m) = &normalized_model {
-                cp.model = m.clone();
-            }
-            if let Some(f) = api_format {
-                cp.api_format = f;
-            }
-            true
-        } else {
-            false
+        else {
+            return false;
+        };
+        if let Some(n) = &normalized_name {
+            cp.name = n.clone();
         }
+        if let Some(u) = &normalized_url {
+            cp.base_url = u.clone();
+        }
+        if let Some(m) = &normalized_model {
+            cp.model = m.clone();
+        }
+        if let Some(f) = api_format {
+            cp.api_format = f;
+        }
+        true
     });
     if !found {
         return Err(format!("找不到自定义服务商: {}", id));
@@ -684,10 +683,10 @@ pub async fn remove_custom_provider(
     id: String,
 ) -> Result<(), String> {
     profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        let fallback_provider = profile.llm_provider.fallback_provider_after_removal(&id);
+        let fallback = profile.llm_provider.fallback_provider_after_removal(&id);
         profile.llm_provider.custom_providers.retain(|p| p.id != id);
         if profile.llm_provider.active == id {
-            profile.llm_provider.active = fallback_provider;
+            profile.llm_provider.active = fallback;
         }
         if profile.llm_provider.assistant_provider.as_deref() == Some(&*id) {
             profile.llm_provider.assistant_provider = None;
@@ -701,23 +700,16 @@ pub async fn set_translation_target(
     state: tauri::State<'_, AppState>,
     target: Option<String>,
 ) -> Result<bool, String> {
-    let target = target
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
+    let target = normalize_optional_string_update(target);
     let auto_enabled_polish =
         target.is_some() && !state.profile.ai_polish_enabled.load(Ordering::Acquire);
-
     if auto_enabled_polish {
         state
             .profile
             .ai_polish_enabled
             .store(true, Ordering::Release);
     }
-
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.translation_target = target;
-    });
+    profile_service::update_profile_and_schedule(state.inner(), |p| p.translation_target = target);
     Ok(auto_enabled_polish)
 }
 
@@ -727,17 +719,11 @@ pub async fn set_translation_hotkey(
     state: tauri::State<'_, AppState>,
     shortcut: Option<String>,
 ) -> Result<(), String> {
-    let normalized = shortcut
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-
+    let normalized = normalize_optional_string_update(shortcut);
     crate::commands::hotkey::register_translation_hotkey_inner(app_handle, normalized.clone())
         .map_err(|err| err.to_string())?;
-
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.translation_hotkey = normalized;
+    profile_service::update_profile_and_schedule(state.inner(), |p| {
+        p.translation_hotkey = normalized;
     });
     Ok(())
 }
@@ -747,8 +733,8 @@ pub async fn set_openai_fast_mode(
     state: tauri::State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.llm_provider.openai_fast_mode = enabled;
+    profile_service::update_profile_and_schedule(state.inner(), |p| {
+        p.llm_provider.openai_fast_mode = enabled;
     });
     Ok(())
 }
@@ -758,12 +744,8 @@ pub async fn set_custom_prompt(
     state: tauri::State<'_, AppState>,
     prompt: Option<String>,
 ) -> Result<(), String> {
-    let prompt = prompt
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    profile_service::update_profile_and_schedule(state.inner(), |p| {
-        p.custom_prompt = prompt;
-    });
+    let prompt = normalize_optional_string_update(prompt);
+    profile_service::update_profile_and_schedule(state.inner(), |p| p.custom_prompt = prompt);
     Ok(())
 }
 
@@ -772,8 +754,8 @@ pub async fn set_polish_structure_level(
     state: tauri::State<'_, AppState>,
     level: PolishStructureLevel,
 ) -> Result<(), String> {
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.polish_structure_level = level;
+    profile_service::update_profile_and_schedule(state.inner(), |p| {
+        p.polish_structure_level = level;
     });
     Ok(())
 }
@@ -890,47 +872,29 @@ pub async fn run_correction_validation(
         return Err("未配置 API Key，无法审核纠错规则".into());
     }
 
-    let mut all_invalid: std::collections::HashSet<(String, String)> =
-        std::collections::HashSet::new();
-
+    let mut all_invalid = std::collections::HashSet::new();
     for chunk in ai_corrections.chunks(40) {
         let mut rules_text = String::new();
         for (i, (orig, corrected)) in chunk.iter().enumerate() {
-            rules_text.push_str(&format!("{}. \"{}\" → \"{}\"\n", i + 1, orig, corrected));
+            use std::fmt::Write;
+            let _ = writeln!(rules_text, "{}. \"{orig}\" → \"{corrected}\"", i + 1);
         }
-
         let prompt = format!(
             "以下是语音识别自动纠错系统学到的 {} 条纠错规则。请逐条审核。\n\n\
              合理的规则：同音字/近音字纠正、专有名词大小写、常见 ASR 误识别修复\n\
              不合理的规则：语义无关的替换、对话碎片误学、过度泛化（如常见词映射到不相关的词）\n\n\
-             规则列表：\n{}\n\
+             规则列表：\n{rules_text}\n\
              以 JSON 数组输出不合理的编号，例如 [2,5,7]。如果全部合理输出 []。只输出 JSON。",
-            chunk.len(),
-            rules_text
+            chunk.len()
         );
-
-        let opts = LlmRequestOptions {
-            auth_context: Some((app_handle, state)),
-            json_output: true,
-            reasoning_mode: config.polish_reasoning_mode(),
-            ..Default::default()
-        };
-
-        let body = llm_client::build_llm_body(
-            &endpoint,
-            "你是纠错规则质量审核工具，只输出 JSON。",
-            &LlmUserInput::from(prompt.as_str()),
-            opts,
-        );
-
-        let raw = match llm_client::send_llm_request(
-            &state.http_client,
+        let raw = match send_profile_json_llm_request(
+            app_handle,
+            state,
+            &config,
             &endpoint,
             &api_key,
-            &body,
-            prompt.len(),
-            None,
-            opts,
+            "你是纠错规则质量审核工具，只输出 JSON。",
+            &prompt,
         )
         .await
         {
@@ -940,11 +904,8 @@ pub async fn run_correction_validation(
                 continue;
             }
         };
-
-        let invalid_indices = parse_invalid_indices(raw.trim());
-        for idx in invalid_indices {
-            if idx >= 1 && idx <= chunk.len() {
-                let (ref orig, ref corrected) = chunk[idx - 1];
+        for idx in parse_invalid_indices(raw.trim()) {
+            if let Some((orig, corrected)) = idx.checked_sub(1).and_then(|i| chunk.get(i)) {
                 all_invalid.insert((orig.clone(), corrected.clone()));
             }
         }
@@ -1028,33 +989,15 @@ fn update_validation_timestamp(state: &AppState) {
 }
 
 fn parse_invalid_indices(raw: &str) -> Vec<usize> {
-    if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(raw) {
-        return arr
-            .iter()
+    parse_json_array_items(raw, |arr| {
+        arr.iter()
             .filter_map(|v| {
                 v.as_u64()
                     .map(|n| n as usize)
                     .or_else(|| v.as_f64().map(|n| n as usize))
             })
-            .collect();
-    }
-    if let Ok(obj) = serde_json::from_str::<serde_json::Value>(raw) {
-        if let Some(map) = obj.as_object() {
-            for val in map.values() {
-                if let Some(arr) = val.as_array() {
-                    return arr
-                        .iter()
-                        .filter_map(|v| {
-                            v.as_u64()
-                                .map(|n| n as usize)
-                                .or_else(|| v.as_f64().map(|n| n as usize))
-                        })
-                        .collect();
-                }
-            }
-        }
-    }
-    Vec::new()
+            .collect()
+    })
 }
 
 #[cfg(test)]

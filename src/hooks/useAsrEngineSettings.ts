@@ -3,15 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import {
-  getAlibabaAsrConfig,
-  getEngine,
-  getOnlineAsrApiKey,
-  getOnlineAsrEndpoint,
-  listAlibabaAsrModels,
-  setAlibabaAsrModel,
-  setEngine,
-  setOnlineAsrApiKey,
-  setOnlineAsrEndpoint,
+  getAlibabaAsrConfig, getEngine, getOnlineAsrApiKey, getOnlineAsrEndpoint,
+  listAlibabaAsrModels, setAlibabaAsrModel, setEngine, setOnlineAsrApiKey, setOnlineAsrEndpoint,
 } from "@/api/tauri";
 import { useDebouncedCallback } from "@/hooks/useDebouncedCallback";
 import { getAsrEngineCapability } from "@/lib/asrEngineCapabilities";
@@ -21,10 +14,7 @@ interface UseAsrEngineSettingsOptions {
   retryModel: () => void;
 }
 
-export function useAsrEngineSettings({
-  engineLabel,
-  retryModel,
-}: UseAsrEngineSettingsOptions) {
+export function useAsrEngineSettings({ engineLabel, retryModel }: UseAsrEngineSettingsOptions) {
   const { t } = useTranslation();
   const configVersion = useRef(0);
   const keyReadVersion = useRef(0);
@@ -35,6 +25,7 @@ export function useAsrEngineSettings({
   const configRetryVersion = useRef<number | null>(null);
   const retryModelRef = useRef(retryModel);
   retryModelRef.current = retryModel;
+
   const [configRetryOwner, setConfigRetryOwner] = useState<number | null>(null);
   const [engine, setEngineState] = useState("qwen3-asr-0.6b");
   const [engineLoading, setEngineLoading] = useState(true);
@@ -51,8 +42,7 @@ export function useAsrEngineSettings({
   const [alibabaAsrModelsLoading, setAlibabaAsrModelsLoading] = useState(false);
 
   const onlineAsrEndpointReady = engineReady && endpointReady;
-  const onlineAsrKeyReady = engineReady
-    && (engine === "glm-asr" || (engine === "alibaba-asr" && endpointReady));
+  const onlineAsrKeyReady = engineReady && (engine === "glm-asr" || (engine === "alibaba-asr" && endpointReady));
   const asrConfigError = configReadErrors.engine || configReadErrors.endpoint || configReadErrors.key;
   const asrConfigRetrying = configRetryOwner === configVersion.current;
 
@@ -63,43 +53,39 @@ export function useAsrEngineSettings({
     const version = configVersion.current;
     const keyVersion = keyReadVersion.current;
     const current = () => mounted.current && version === configVersion.current;
-    setConfigReadErrors((previous) => ({
-      engine: parts.engine ? false : previous.engine,
-      endpoint: parts.endpoint ? false : previous.endpoint,
-      key: parts.key ? false : previous.key,
+    setConfigReadErrors((p) => ({
+      engine: parts.engine ? false : p.engine,
+      endpoint: parts.endpoint ? false : p.endpoint,
+      key: parts.key ? false : p.key,
     }));
     if (parts.engine) setEngineLoading(true);
-
     const reads = [
       parts.engine && getEngine().then((value) => {
         if (!current()) return;
         setEngineState(value);
         setEngineReady(true);
-      }).catch((error) => {
-        if (!current()) return;
-        setConfigReadErrors((previous) => ({ ...previous, engine: true }));
-        throw error;
+      }).catch((e) => {
+        if (current()) setConfigReadErrors((p) => ({ ...p, engine: true }));
+        throw e;
       }).finally(() => { if (current()) setEngineLoading(false); }),
       parts.endpoint && getOnlineAsrEndpoint().then((endpoint) => {
         if (!current()) return;
         setOnlineAsrRegion(endpoint.region);
         setOnlineAsrUrl(endpoint.url);
         setEndpointReady(true);
-      }).catch((error) => {
-        if (!current()) return;
-        setConfigReadErrors((previous) => ({ ...previous, endpoint: true }));
-        throw error;
+      }).catch((e) => {
+        if (current()) setConfigReadErrors((p) => ({ ...p, endpoint: true }));
+        throw e;
       }),
       parts.key && getOnlineAsrApiKey().then((key) => {
         if (current() && keyVersion === keyReadVersion.current) setOnlineAsrApiKeyState(key || "");
-      }).catch((error) => {
-        if (!current() || keyVersion !== keyReadVersion.current) return;
-        setConfigReadErrors((previous) => ({ ...previous, key: true }));
-        throw error;
+      }).catch((e) => {
+        if (current() && keyVersion === keyReadVersion.current) setConfigReadErrors((p) => ({ ...p, key: true }));
+        throw e;
       }),
     ];
     return waitForAll
-      ? Promise.allSettled(reads).then((results) => current() && results.some((result) => result.status === "rejected"))
+      ? Promise.allSettled(reads).then((results) => current() && results.some((r) => r.status === "rejected"))
       : Promise.all(reads).then(() => false, () => current());
   }, []);
 
@@ -108,10 +94,8 @@ export function useAsrEngineSettings({
     if (transitioning.current || configRetryVersion.current === version) return;
     configRetryVersion.current = version;
     setConfigRetryOwner(version);
-    try {
-
-      await readAsrConfig(configReadErrors);
-    } finally {
+    try { await readAsrConfig(configReadErrors); }
+    finally {
       if (configRetryVersion.current === version) {
         configRetryVersion.current = null;
         setConfigRetryOwner(null);
@@ -119,25 +103,15 @@ export function useAsrEngineSettings({
     }
   }, [configReadErrors, readAsrConfig]);
 
-  const computeOnlineAsrKeyringUser = useCallback((engineValue: string, region: string): string => {
-    if (engineValue === "alibaba-asr") {
-      return region === "domestic" ? "alibaba-asr-cn-api-key" : "alibaba-asr-intl-api-key";
-    }
-    return "glm-asr-api-key";
-  }, []);
+  const computeOnlineAsrKeyringUser = useCallback((engineValue: string, region: string) =>
+    engineValue === "alibaba-asr"
+      ? (region === "domestic" ? "alibaba-asr-cn-api-key" : "alibaba-asr-intl-api-key")
+      : "glm-asr-api-key", []);
 
-  const onlineAsrKeySave = useDebouncedCallback(
-    async (value: string, keyringUser: string) => {
-      try {
-        await setOnlineAsrApiKey(value, keyringUser);
-      } catch (error) {
-        toast.error(t("toast.onlineAsrKeySaveFailed"));
-        throw error;
-      }
-    },
-    600,
-    { onUnmount: "flush" },
-  );
+  const onlineAsrKeySave = useDebouncedCallback(async (value: string, keyringUser: string) => {
+    try { await setOnlineAsrApiKey(value, keyringUser); }
+    catch (error) { toast.error(t("toast.onlineAsrKeySaveFailed")); throw error; }
+  }, 600, { onUnmount: "flush" });
 
   useEffect(() => {
     mounted.current = true;
@@ -170,16 +144,11 @@ export function useAsrEngineSettings({
       setOnlineAsrRegionLoading(false);
       setAlibabaAsrModelsLoading(false);
       void readAsrConfig({ engine: true, endpoint: true, key: true }, true).then(() => {
-        if (!disposed && mounted.current && eventVersion === configVersion.current) {
-          retryModelRef.current();
-        }
+        if (!disposed && mounted.current && eventVersion === configVersion.current) retryModelRef.current();
       });
     }).then((stop) => {
       if (disposed) stop();
-      else {
-        unlisten = stop;
-        hydrateInitialConfig();
-      }
+      else { unlisten = stop; hydrateInitialConfig(); }
     }).catch((error) => {
       if (!disposed) {
         console.error("Failed to watch speech engine settings", error);
@@ -208,17 +177,13 @@ export function useAsrEngineSettings({
         setAlibabaAsrModelsState(result.models);
         setAlibabaAsrModelsSource(result.source);
       }
-    } catch {
-      if (current()) toast.error(t("settings.fetchModelsFailed"));
-    } finally {
-      if (current()) setAlibabaAsrModelsLoading(false);
-    }
+    } catch { if (current()) toast.error(t("settings.fetchModelsFailed")); }
+    finally { if (current()) setAlibabaAsrModelsLoading(false); }
   }, [t]);
 
   const alibabaHasKey = engine === "alibaba-asr" && onlineAsrApiKey.trim().length > 0;
   useEffect(() => {
-    if (engine !== "alibaba-asr" || !alibabaHasKey) return;
-    void refreshAlibabaModels();
+    if (engine === "alibaba-asr" && alibabaHasKey) void refreshAlibabaModels();
   }, [alibabaHasKey, engine, onlineAsrRegion, refreshAlibabaModels]);
 
   const handleEngineSwitch = useCallback(async (newEngine: string) => {
@@ -227,13 +192,8 @@ export function useAsrEngineSettings({
     const current = () => mounted.current && version === configVersion.current;
     transitioning.current = true;
     setEngineLoading(true);
-
     try {
-      try {
-        await onlineAsrKeySave.flush();
-      } catch {
-        return;
-      }
+      try { await onlineAsrKeySave.flush(); } catch { return; }
       if (!current()) return;
       await setEngine(newEngine);
       if (!current()) return;
@@ -247,21 +207,13 @@ export function useAsrEngineSettings({
       setEndpointReady(false);
       setConfigReadErrors({ engine: false, endpoint: false, key: false });
       toast.success(t("toast.switchedToEngine", { label: engineLabel(newEngine) }));
-
-      if (getAsrEngineCapability(newEngine)?.execution === "cloud") {
-        if (await readAsrConfig({ key: true, endpoint: true }) && current()) {
-          toast.error(t("toast.onlineAsrConfigReadFailed"));
-        }
+      if (getAsrEngineCapability(newEngine)?.execution === "cloud"
+        && await readAsrConfig({ key: true, endpoint: true }) && current()) {
+        toast.error(t("toast.onlineAsrConfigReadFailed"));
       }
       if (current()) retryModel();
-    } catch {
-      if (current()) toast.error(t("toast.switchEngineFailed"));
-    } finally {
-      if (current()) {
-        transitioning.current = false;
-        setEngineLoading(false);
-      }
-    }
+    } catch { if (current()) toast.error(t("toast.switchEngineFailed")); }
+    finally { if (current()) { transitioning.current = false; setEngineLoading(false); } }
   }, [engine, engineLabel, engineLoading, onlineAsrKeySave, readAsrConfig, retryModel, t]);
 
   const handleOnlineAsrRegionChange = useCallback(async (region: string) => {
@@ -271,11 +223,7 @@ export function useAsrEngineSettings({
     transitioning.current = true;
     setOnlineAsrRegionLoading(true);
     try {
-      try {
-        await onlineAsrKeySave.flush();
-      } catch {
-        return;
-      }
+      try { await onlineAsrKeySave.flush(); } catch { return; }
       if (!current()) return;
       const endpoint = await setOnlineAsrEndpoint(region);
       if (!current()) return;
@@ -286,30 +234,19 @@ export function useAsrEngineSettings({
       setOnlineAsrRegion(endpoint.region);
       setOnlineAsrUrl(endpoint.url);
       setEndpointReady(true);
-      if (engine === "alibaba-asr") {
-        if (await readAsrConfig({ key: true }) && current()) {
-          toast.error(t("toast.onlineAsrConfigReadFailed"));
-        }
+      if (engine === "alibaba-asr" && await readAsrConfig({ key: true }) && current()) {
+        toast.error(t("toast.onlineAsrConfigReadFailed"));
       }
-    } catch {
-      if (current()) toast.error(t("toast.onlineAsrRegionSwitchFailed"));
-    } finally {
-      if (current()) {
-        transitioning.current = false;
-        setOnlineAsrRegionLoading(false);
-      }
-    }
+    } catch { if (current()) toast.error(t("toast.onlineAsrRegionSwitchFailed")); }
+    finally { if (current()) { transitioning.current = false; setOnlineAsrRegionLoading(false); } }
   }, [engine, engineLoading, onlineAsrEndpointReady, onlineAsrKeySave, onlineAsrRegion, onlineAsrRegionLoading, readAsrConfig, t]);
 
   const handleOnlineAsrApiKeyChange = useCallback((value: string) => {
     if (transitioning.current || !onlineAsrKeyReady) return;
     keyReadVersion.current += 1;
-    setConfigReadErrors((previous) => ({ ...previous, key: false }));
+    setConfigReadErrors((p) => ({ ...p, key: false }));
     setOnlineAsrApiKeyState(value);
-    onlineAsrKeySave.schedule(
-      value,
-      computeOnlineAsrKeyringUser(engine, onlineAsrRegion),
-    );
+    onlineAsrKeySave.schedule(value, computeOnlineAsrKeyringUser(engine, onlineAsrRegion));
   }, [computeOnlineAsrKeyringUser, engine, onlineAsrKeyReady, onlineAsrKeySave, onlineAsrRegion]);
 
   const handleAlibabaAsrModelSelect = useCallback(async (model: string) => {
@@ -317,32 +254,13 @@ export function useAsrEngineSettings({
       await setAlibabaAsrModel(model);
       modelSelectionVersion.current += 1;
       setAlibabaAsrModelState(model);
-    } catch {
-
-    }
+    } catch {}
   }, []);
 
   return {
-    alibabaAsrModel,
-    alibabaAsrModels,
-    alibabaAsrModelsLoading,
-    alibabaAsrModelsSource,
-    alibabaHasKey,
-    asrConfigError,
-    asrConfigRetrying,
-    engine,
-    engineLoading,
-    handleAlibabaAsrModelSelect,
-    handleEngineSwitch,
-    handleOnlineAsrApiKeyChange,
-    handleOnlineAsrRegionChange,
-    onlineAsrApiKey,
-    onlineAsrEndpointReady,
-    onlineAsrKeyReady,
-    onlineAsrRegion,
-    onlineAsrRegionLoading,
-    onlineAsrUrl,
-    refreshAlibabaModels,
-    retryAsrConfig,
+    alibabaAsrModel, alibabaAsrModels, alibabaAsrModelsLoading, alibabaAsrModelsSource, alibabaHasKey,
+    asrConfigError, asrConfigRetrying, engine, engineLoading, handleAlibabaAsrModelSelect, handleEngineSwitch,
+    handleOnlineAsrApiKeyChange, handleOnlineAsrRegionChange, onlineAsrApiKey, onlineAsrEndpointReady,
+    onlineAsrKeyReady, onlineAsrRegion, onlineAsrRegionLoading, onlineAsrUrl, refreshAlibabaModels, retryAsrConfig,
   };
 }

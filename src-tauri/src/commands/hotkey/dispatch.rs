@@ -15,9 +15,87 @@ use super::{
 };
 
 pub(super) fn is_ignorable_start_audio_error(message: &str) -> bool {
-    message == RECORDING_NOT_READY_ERROR
-        || message == RECORDING_ALREADY_ACTIVE_ERROR
-        || message == RECORDING_START_CANCELLED_ERROR
+    matches!(
+        message,
+        RECORDING_NOT_READY_ERROR
+            | RECORDING_ALREADY_ACTIVE_ERROR
+            | RECORDING_START_CANCELLED_ERROR
+    )
+}
+
+fn fail_start_owner(gate: &HotkeyEventGate, generation: u64) {
+    let _transition = gate.transition.lock();
+    if gate.start_owner.fail(generation) {
+        reset_hotkey_event_gate(gate);
+    }
+}
+
+fn record_error_diagnostic(
+    app_handle: &tauri::AppHandle,
+    trigger: RecordingTrigger,
+    message: &str,
+) {
+    update_hotkey_diagnostic_for_trigger(app_handle, trigger, |diagnostic| {
+        diagnostic.last_error = Some(message.to_string());
+        diagnostic.last_event = Some("error".to_string());
+        diagnostic.last_event_at_ms = Some(now_unix_ms());
+    });
+}
+
+fn record_key_diagnostic(
+    app_handle: &tauri::AppHandle,
+    trigger: RecordingTrigger,
+    pressed: bool,
+    now_ms: u64,
+) {
+    update_hotkey_diagnostic_for_trigger(app_handle, trigger, |diagnostic| {
+        diagnostic.is_pressed = pressed;
+        diagnostic.last_error = None;
+        diagnostic.last_event = Some(if pressed { "pressed" } else { "released" }.to_string());
+        diagnostic.last_event_at_ms = Some(now_ms);
+        if pressed {
+            diagnostic.last_pressed_at_ms = Some(now_ms);
+        } else {
+            diagnostic.last_released_at_ms = Some(now_ms);
+        }
+    });
+}
+
+fn begin_hotkey_press(
+    app_handle: &tauri::AppHandle,
+    gate: &Arc<HotkeyEventGate>,
+    trigger: RecordingTrigger,
+    shortcut_label: &str,
+    now_ms: u64,
+) {
+    record_key_diagnostic(app_handle, trigger, true, now_ms);
+    let generation = gate.start_owner.begin();
+    handle_hotkey_start(
+        app_handle.clone(),
+        shortcut_label.to_string(),
+        trigger,
+        gate.clone(),
+        generation,
+    );
+}
+
+fn finish_hotkey_release(
+    app_handle: &tauri::AppHandle,
+    gate: &Arc<HotkeyEventGate>,
+    trigger: RecordingTrigger,
+    shortcut_label: &str,
+    now_ms: u64,
+) {
+    gate.last_release_ms.store(now_ms, Ordering::Release);
+    record_key_diagnostic(app_handle, trigger, false, now_ms);
+    if let Some(session_id) = gate.start_owner.release() {
+        handle_hotkey_stop(
+            app_handle.clone(),
+            shortcut_label.to_string(),
+            trigger,
+            session_id,
+        );
+    }
 }
 
 pub(super) fn handle_hotkey_start(
@@ -29,7 +107,6 @@ pub(super) fn handle_hotkey_start(
 ) {
     tauri::async_runtime::spawn(async move {
         let state = app_handle.state::<AppState>();
-
         let grab_handle =
             tokio::task::spawn_blocking(crate::commands::clipboard::grab_selected_text);
 
@@ -42,49 +119,28 @@ pub(super) fn handle_hotkey_start(
         )
         .await
         {
-            Ok(session_id) => {
-                log::info!(
-                    "热键 {} 触发录音开始 (session {}, mode={})",
-                    shortcut_label,
-                    session_id,
-                    trigger.mode().as_str()
-                );
-            }
+            Ok(session_id) => log::info!(
+                "热键 {} 触发录音开始 (session {}, mode={})",
+                shortcut_label,
+                session_id,
+                trigger.mode().as_str()
+            ),
             Err(AppError::Audio(message)) if is_ignorable_start_audio_error(&message) => {
-                let _transition = gate.transition.lock();
-                if gate.start_owner.fail(generation) {
-                    reset_hotkey_event_gate(&gate);
-                }
+                fail_start_owner(&gate, generation);
                 log::debug!("忽略热键 {} 的开始请求: {}", shortcut_label, message);
             }
-            Err(AppError::Audio(message)) => {
-                let _transition = gate.transition.lock();
-                if gate.start_owner.fail(generation) {
-                    reset_hotkey_event_gate(&gate);
-                }
-
-                log::warn!("热键 {} 开始录音失败: {}", shortcut_label, message);
-                update_hotkey_diagnostic_for_trigger(&app_handle, trigger, |diagnostic| {
-                    let now_ms = now_unix_ms();
-                    diagnostic.last_error = Some(message.clone());
-                    diagnostic.last_event = Some("error".to_string());
-                    diagnostic.last_event_at_ms = Some(now_ms);
-                });
-            }
             Err(err) => {
-                let _transition = gate.transition.lock();
-                if gate.start_owner.fail(generation) {
-                    reset_hotkey_event_gate(&gate);
-                }
-                let message = err.to_string();
+                fail_start_owner(&gate, generation);
+                let is_audio = matches!(&err, AppError::Audio(_));
+                let message = match err {
+                    AppError::Audio(message) => message,
+                    other => other.to_string(),
+                };
                 log::warn!("热键 {} 开始录音失败: {}", shortcut_label, message);
-                update_hotkey_diagnostic_for_trigger(&app_handle, trigger, |diagnostic| {
-                    let now_ms = now_unix_ms();
-                    diagnostic.last_error = Some(message.clone());
-                    diagnostic.last_event = Some("error".to_string());
-                    diagnostic.last_event_at_ms = Some(now_ms);
-                });
-                emit_recording_error(&app_handle, &message);
+                record_error_diagnostic(&app_handle, trigger, &message);
+                if !is_audio {
+                    emit_recording_error(&app_handle, &message);
+                }
             }
         }
     });
@@ -105,26 +161,17 @@ pub(super) fn handle_hotkey_stop(
         )
         .await
         {
-            Ok(Some(session_id)) => {
-                log::info!(
-                    "热键 {} 触发录音停止 (session {}, mode={})",
-                    shortcut_label,
-                    session_id,
-                    trigger.mode().as_str()
-                );
-            }
-            Ok(None) => {
-                log::debug!("忽略热键 {} 的停止请求：当前没有活跃录音", shortcut_label);
-            }
+            Ok(Some(session_id)) => log::info!(
+                "热键 {} 触发录音停止 (session {}, mode={})",
+                shortcut_label,
+                session_id,
+                trigger.mode().as_str()
+            ),
+            Ok(None) => log::debug!("忽略热键 {} 的停止请求：当前没有活跃录音", shortcut_label),
             Err(err) => {
                 let message = err.to_string();
                 log::warn!("热键 {} 停止录音失败: {}", shortcut_label, message);
-                update_hotkey_diagnostic_for_trigger(&app_handle, trigger, |diagnostic| {
-                    let now_ms = now_unix_ms();
-                    diagnostic.last_error = Some(message.clone());
-                    diagnostic.last_event = Some("error".to_string());
-                    diagnostic.last_event_at_ms = Some(now_ms);
-                });
+                record_error_diagnostic(&app_handle, trigger, &message);
                 emit_recording_error(&app_handle, &message);
             }
         }
@@ -164,65 +211,30 @@ pub(super) fn dispatch_hotkey_press(
         return;
     }
 
+    let now_ms = now_unix_ms();
     if is_toggle_mode() {
-        let was_active = gate.toggle_active.load(Ordering::Acquire);
-        if was_active {
+        if gate.toggle_active.load(Ordering::Acquire) {
             gate.toggle_active.store(false, Ordering::Release);
             gate.is_pressed.store(false, Ordering::Release);
-            let now_ms = now_unix_ms();
-            gate.last_release_ms.store(now_ms, Ordering::Release);
             log::info!("切换模式：再次按下 {}，停止录音", shortcut_label);
-            update_hotkey_diagnostic_for_trigger(app_handle, trigger, |diagnostic| {
-                diagnostic.is_pressed = false;
-                diagnostic.last_error = None;
-                diagnostic.last_event = Some("released".to_string());
-                diagnostic.last_event_at_ms = Some(now_ms);
-                diagnostic.last_released_at_ms = Some(now_ms);
-            });
-            if let Some(session_id) = gate.start_owner.release() {
-                handle_hotkey_stop(
-                    app_handle.clone(),
-                    shortcut_label.to_string(),
-                    trigger,
-                    session_id,
-                );
-            }
-        } else {
-            let now_ms = now_unix_ms();
-            let last_release_ms = gate.last_release_ms.load(Ordering::Acquire);
-            if now_ms.saturating_sub(last_release_ms) < HOTKEY_REPRESS_DEBOUNCE_MS {
-                return;
-            }
+            finish_hotkey_release(app_handle, gate, trigger, shortcut_label, now_ms);
+        } else if now_ms.saturating_sub(gate.last_release_ms.load(Ordering::Acquire))
+            >= HOTKEY_REPRESS_DEBOUNCE_MS
+        {
             gate.toggle_active.store(true, Ordering::Release);
             gate.is_pressed.store(true, Ordering::Release);
             log::info!("切换模式：{}", pressed_log);
-            update_hotkey_diagnostic_for_trigger(app_handle, trigger, |diagnostic| {
-                diagnostic.is_pressed = true;
-                diagnostic.last_error = None;
-                diagnostic.last_event = Some("pressed".to_string());
-                diagnostic.last_event_at_ms = Some(now_ms);
-                diagnostic.last_pressed_at_ms = Some(now_ms);
-            });
-            let generation = gate.start_owner.begin();
-            handle_hotkey_start(
-                app_handle.clone(),
-                shortcut_label.to_string(),
-                trigger,
-                gate.clone(),
-                generation,
-            );
+            begin_hotkey_press(app_handle, gate, trigger, shortcut_label, now_ms);
         }
         return;
     }
 
-    let now_ms = now_unix_ms();
-    let last_release_ms = gate.last_release_ms.load(Ordering::Acquire);
-
-    if now_ms.saturating_sub(last_release_ms) < HOTKEY_REPRESS_DEBOUNCE_MS {
+    let elapsed = now_ms.saturating_sub(gate.last_release_ms.load(Ordering::Acquire));
+    if elapsed < HOTKEY_REPRESS_DEBOUNCE_MS {
         log::debug!(
             "忽略热键 {} 的按下抖动（距离上次松开 {}ms）",
             shortcut_label,
-            now_ms.saturating_sub(last_release_ms)
+            elapsed
         );
         return;
     }
@@ -233,21 +245,7 @@ pub(super) fn dispatch_hotkey_press(
         .is_ok()
     {
         log::info!("{}", pressed_log);
-        update_hotkey_diagnostic_for_trigger(app_handle, trigger, |diagnostic| {
-            diagnostic.is_pressed = true;
-            diagnostic.last_error = None;
-            diagnostic.last_event = Some("pressed".to_string());
-            diagnostic.last_event_at_ms = Some(now_ms);
-            diagnostic.last_pressed_at_ms = Some(now_ms);
-        });
-        let generation = gate.start_owner.begin();
-        handle_hotkey_start(
-            app_handle.clone(),
-            shortcut_label.to_string(),
-            trigger,
-            gate.clone(),
-            generation,
-        );
+        begin_hotkey_press(app_handle, gate, trigger, shortcut_label, now_ms);
     }
 }
 
@@ -261,28 +259,8 @@ pub(super) fn dispatch_hotkey_release(
     let _configuration = hotkey_configuration_lock().lock();
     let _transition = gate.transition.lock();
 
-    if is_toggle_mode() {
-        return;
-    }
-
-    if gate.is_pressed.swap(false, Ordering::AcqRel) {
-        let now_ms = now_unix_ms();
-        gate.last_release_ms.store(now_ms, Ordering::Release);
+    if !is_toggle_mode() && gate.is_pressed.swap(false, Ordering::AcqRel) {
         log::info!("{}", released_log);
-        update_hotkey_diagnostic_for_trigger(app_handle, trigger, |diagnostic| {
-            diagnostic.is_pressed = false;
-            diagnostic.last_error = None;
-            diagnostic.last_event = Some("released".to_string());
-            diagnostic.last_event_at_ms = Some(now_ms);
-            diagnostic.last_released_at_ms = Some(now_ms);
-        });
-        if let Some(session_id) = gate.start_owner.release() {
-            handle_hotkey_stop(
-                app_handle.clone(),
-                shortcut_label.to_string(),
-                trigger,
-                session_id,
-            );
-        }
+        finish_hotkey_release(app_handle, gate, trigger, shortcut_label, now_unix_ms());
     }
 }

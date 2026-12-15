@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { getAudioProcessingEnabled, setAudioProcessingEnabled } from "@/api/tauri";
+import { ToggleSwitch } from "./SettingsControls";
 
 export default function AudioProcessingControl() {
   const { t } = useTranslation();
@@ -19,17 +20,11 @@ export default function AudioProcessingControl() {
     let cancelled = false;
     setLoading(true);
     setLoadError(false);
-    getAudioProcessingEnabled().then((value) => {
-      if (!cancelled) setEnabled(value);
-    }).catch(() => {
-      if (!cancelled) setLoadError(true);
-    }).finally(() => {
-      if (!cancelled) setLoading(false);
-    });
-    return () => {
-      cancelled = true;
-      mounted.current = false;
-    };
+    getAudioProcessingEnabled()
+      .then((value) => { if (!cancelled) setEnabled(value); })
+      .catch(() => { if (!cancelled) setLoadError(true); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; mounted.current = false; };
   }, [readVersion]);
 
   const toggle = async () => {
@@ -45,10 +40,7 @@ export default function AudioProcessingControl() {
         toast.error(t("settings.audioProcessingSaveFailed"));
         setSaveError(error instanceof Error ? error.message : t("settings.audioProcessingSaveFailed"));
       }
-    } finally {
-      pending.current = false;
-      if (mounted.current) setSaving(false);
-    }
+    } finally { pending.current = false; if (mounted.current) setSaving(false); }
   };
 
   return (
@@ -58,27 +50,16 @@ export default function AudioProcessingControl() {
           <span className="permission-label">{t("settings.audioProcessingTitle")}</span>
           <span className="settings-hint" style={{ margin: 0 }}>{t("settings.audioProcessingDesc")}</span>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-label={t("settings.audioProcessingTitle")}
-          aria-checked={enabled}
-          aria-busy={saving || loading}
-          disabled={saving || loading || loadError}
-          className="toggle-switch"
-          style={{ flexShrink: 0 }}
-          onClick={() => { void toggle(); }}
-        >
-          <div className="toggle-knob" />
-        </button>
+        <ToggleSwitch
+          checked={enabled} label={t("settings.audioProcessingTitle")} ariaBusy={saving || loading}
+          disabled={saving || loading || loadError} style={{ flexShrink: 0 }} onClick={() => { void toggle(); }}
+        />
       </div>
       {saveError && <span className="settings-hint" role="alert">{saveError}</span>}
       {loadError && (
         <div className="settings-row" role="alert" style={{ gap: 8 }}>
           <span className="settings-hint">{t("settings.audioProcessingLoadFailed")}</span>
-          <button type="button" className="btn btn-ghost" onClick={() => setReadVersion((value) => value + 1)}>
-            {t("common.retry")}
-          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => setReadVersion((v) => v + 1)}>{t("common.retry")}</button>
         </div>
       )}
     </div>

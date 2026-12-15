@@ -3,14 +3,6 @@ import { prefersReducedMotion } from "@/lib/motion";
 
 const POPOVER_EXIT_MS = 160;
 
-
-
-
-
-
-
-
-
 export function useExclusivePicker<T extends string>() {
   const [active, setActive] = useState<T | null>(null);
   const [closing, setClosing] = useState<T | null>(null);
@@ -21,80 +13,54 @@ export function useExclusivePicker<T extends string>() {
   const typeaheadBuffer = useRef("");
   activeRef.current = active;
 
+  const scheduleClose = useCallback((id: T) => {
+    setClosing(prefersReducedMotion() ? null : id);
+    clearTimeout(closingTimer.current);
+    closingTimer.current = setTimeout(() => setClosing(null), POPOVER_EXIT_MS);
+  }, []);
 
-  const isOpen = useCallback(
-    (id: T) => active === id || closing === id,
-    [active, closing],
-  );
+  const isOpen = useCallback((id: T) => active === id || closing === id, [active, closing]);
   const isExpanded = useCallback((id: T) => active === id, [active]);
 
   const toggle = useCallback((id: T) => {
     setActive((prev) => {
-      if (prev === id) {
-
-        setClosing(prefersReducedMotion() ? null : id);
-        clearTimeout(closingTimer.current);
-        closingTimer.current = setTimeout(() => setClosing(null), POPOVER_EXIT_MS);
-        return null;
-      }
-
+      if (prev === id) { scheduleClose(id); return null; }
       clearTimeout(closingTimer.current);
       setClosing(null);
       return id;
     });
-  }, []);
+  }, [scheduleClose]);
 
   const close = useCallback(() => {
     const closingId = activeRef.current;
     if (!closingId) return;
     setActive(null);
-    setClosing(prefersReducedMotion() ? null : closingId);
-    clearTimeout(closingTimer.current);
-    closingTimer.current = setTimeout(() => setClosing(null), POPOVER_EXIT_MS);
+    scheduleClose(closingId);
     window.requestAnimationFrame(() => {
-      refs.current
-        .get(closingId)
-        ?.querySelector<HTMLElement>('[aria-haspopup]')
-        ?.focus({ preventScroll: true });
+      refs.current.get(closingId)?.querySelector<HTMLElement>("[aria-haspopup]")?.focus({ preventScroll: true });
     });
-  }, []);
-
+  }, [scheduleClose]);
 
   const popoverClass = useCallback(
-    (id: T) =>
-      closing === id
-        ? "picker-popover picker-popover-exit"
-        : "picker-popover",
+    (id: T) => (closing === id ? "picker-popover picker-popover-exit" : "picker-popover"),
     [closing],
   );
-
-  const setRef = useCallback(
-    (id: T) => (el: HTMLDivElement | null) => { refs.current.set(id, el); },
-    [],
-  );
+  const setRef = useCallback((id: T) => (el: HTMLDivElement | null) => { refs.current.set(id, el); }, []);
 
   useEffect(() => {
     if (!active) return;
     const onPointerDown = (e: PointerEvent) => {
       const ref = refs.current.get(active);
-      if (ref && !ref.contains(e.target as Node)) {
-
-        setActive(null);
-        setClosing(prefersReducedMotion() ? null : active);
-        clearTimeout(closingTimer.current);
-        closingTimer.current = setTimeout(() => setClosing(null), POPOVER_EXIT_MS);
-      }
+      if (ref && !ref.contains(e.target as Node)) { setActive(null); scheduleClose(active); }
     };
     document.addEventListener("pointerdown", onPointerDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-    };
-  }, [active]);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [active, scheduleClose]);
 
   useLayoutEffect(() => {
     if (!active) return;
     const container = refs.current.get(active);
-    const trigger = container?.querySelector<HTMLElement>('[aria-haspopup]');
+    const trigger = container?.querySelector<HTMLElement>("[aria-haspopup]");
     const listbox = container?.querySelector<HTMLElement>('[role="listbox"], [role="dialog"]');
     if (!container || !trigger || !listbox) return;
 
@@ -107,34 +73,24 @@ export function useExclusivePicker<T extends string>() {
       if (triggerLabel) listbox.setAttribute("aria-label", triggerLabel);
     }
 
-    let options: HTMLButtonElement[] = [];
     const popover = listbox.closest<HTMLElement>(".picker-popover");
     if (popover) {
       const containerRect = container.getBoundingClientRect();
-      const scrollBoundary = container.closest<HTMLElement>(".settings-content");
-      const boundaryRect = scrollBoundary?.getBoundingClientRect();
-      const boundaryTop = boundaryRect?.top ?? 0;
-      const boundaryBottom = boundaryRect?.bottom ?? window.innerHeight;
-      const availableBelow = boundaryBottom - containerRect.bottom;
-      const availableAbove = containerRect.top - boundaryTop;
+      const boundaryRect = container.closest<HTMLElement>(".settings-content")?.getBoundingClientRect();
+      const availableBelow = (boundaryRect?.bottom ?? window.innerHeight) - containerRect.bottom;
+      const availableAbove = containerRect.top - (boundaryRect?.top ?? 0);
       const desiredHeight = Math.min(popover.scrollHeight || 280, 280);
-      popover.dataset.placement = availableBelow < desiredHeight && availableAbove > availableBelow
-        ? "top"
-        : "bottom";
+      popover.dataset.placement = availableBelow < desiredHeight && availableAbove > availableBelow ? "top" : "bottom";
     }
-
 
     if (isDialog) {
       const onEscape = (event: globalThis.KeyboardEvent) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          close();
-        }
+        if (event.key === "Escape") { event.preventDefault(); close(); }
       };
       container.addEventListener("keydown", onEscape);
       const frame = window.requestAnimationFrame(() => {
-        const selected = listbox.querySelector<HTMLElement>('[aria-pressed="true"]:not(:disabled)');
-        (selected ?? listbox.querySelector<HTMLElement>("button:not(:disabled)"))?.focus({ preventScroll: true });
+        (listbox.querySelector<HTMLElement>('[aria-pressed="true"]:not(:disabled)')
+          ?? listbox.querySelector<HTMLElement>("button:not(:disabled)"))?.focus({ preventScroll: true });
       });
       return () => {
         window.cancelAnimationFrame(frame);
@@ -142,18 +98,18 @@ export function useExclusivePicker<T extends string>() {
         trigger.removeAttribute("aria-controls");
       };
     }
+
+    let options: HTMLButtonElement[] = [];
     const updateOptions = () => {
       options = Array.from(listbox.querySelectorAll<HTMLButtonElement>("button.picker-option:not(:disabled)"));
-      const focusedOption = options.find((option) => option === document.activeElement);
-      options.forEach((option, index) => {
-        option.id = `${listboxId}-option-${index}`;
-        option.setAttribute("role", "option");
-        option.setAttribute("aria-selected", String(option.dataset.active === "true"));
-        option.tabIndex = focusedOption
-          ? option === focusedOption ? 0 : -1
-          : option.dataset.active === "true" ? 0 : -1;
+      const focused = options.find((o) => o === document.activeElement);
+      options.forEach((o, i) => {
+        o.id = `${listboxId}-option-${i}`;
+        o.setAttribute("role", "option");
+        o.setAttribute("aria-selected", String(o.dataset.active === "true"));
+        o.tabIndex = focused ? (o === focused ? 0 : -1) : (o.dataset.active === "true" ? 0 : -1);
       });
-      if (options.length && !options.some((option) => option.tabIndex === 0)) options[0].tabIndex = 0;
+      if (options.length && !options.some((o) => o.tabIndex === 0)) options[0].tabIndex = 0;
     };
     updateOptions();
 
@@ -162,18 +118,12 @@ export function useExclusivePicker<T extends string>() {
 
     let openingFocusFrame: number | undefined;
     const focusOption = (index: number) => {
-      if (openingFocusFrame !== undefined) {
-        window.cancelAnimationFrame(openingFocusFrame);
-        openingFocusFrame = undefined;
-      }
+      if (openingFocusFrame !== undefined) { window.cancelAnimationFrame(openingFocusFrame); openingFocusFrame = undefined; }
       if (!options.length) return;
       const normalized = (index + options.length) % options.length;
-      options.forEach((option, optionIndex) => {
-        option.tabIndex = optionIndex === normalized ? 0 : -1;
-      });
+      options.forEach((o, i) => { o.tabIndex = i === normalized ? 0 : -1; });
       const option = options[normalized];
       option.focus({ preventScroll: true });
-
       const optionRect = option.getBoundingClientRect();
       const listRect = listbox.getBoundingClientRect();
       if (optionRect.top < listRect.top) listbox.scrollTop -= listRect.top - optionRect.top;
@@ -182,56 +132,23 @@ export function useExclusivePicker<T extends string>() {
 
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.target instanceof Element && event.target.closest("select")) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close();
-        return;
-      }
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
-        return;
-      }
+      if (event.key === "Escape") { event.preventDefault(); close(); return; }
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
       updateOptions();
-      const currentIndex = options.findIndex((option) => option === document.activeElement);
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        focusOption(currentIndex < 0 ? 0 : currentIndex + 1);
-        return;
-      }
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        focusOption(currentIndex < 0 ? options.length - 1 : currentIndex - 1);
-        return;
-      }
-      if (event.key === "Home") {
-        event.preventDefault();
-        focusOption(0);
-        return;
-      }
-      if (event.key === "End") {
-        event.preventDefault();
-        focusOption(options.length - 1);
-        return;
-      }
-      if (
-        event.key.length === 1
-        && !event.altKey
-        && !event.ctrlKey
-        && !event.metaKey
-        && !(event.target instanceof HTMLInputElement)
-        && !(event.target instanceof HTMLTextAreaElement)
-      ) {
+      const cur = options.findIndex((o) => o === document.activeElement);
+      const navTarget: Record<string, number> = {
+        ArrowDown: cur < 0 ? 0 : cur + 1,
+        ArrowUp: cur < 0 ? options.length - 1 : cur - 1,
+        Home: 0,
+        End: options.length - 1,
+      };
+      if (event.key in navTarget) { event.preventDefault(); focusOption(navTarget[event.key]); return; }
+      if (event.key.length === 1 && !event.altKey && !event.ctrlKey && !event.metaKey) {
         typeaheadBuffer.current += event.key.toLocaleLowerCase();
         clearTimeout(typeaheadTimer.current);
-        typeaheadTimer.current = setTimeout(() => {
-          typeaheadBuffer.current = "";
-        }, 500);
-        const matchIndex = options.findIndex((option) =>
-          option.textContent?.trim().toLocaleLowerCase().startsWith(typeaheadBuffer.current),
-        );
-        if (matchIndex >= 0) {
-          event.preventDefault();
-          focusOption(matchIndex);
-        }
+        typeaheadTimer.current = setTimeout(() => { typeaheadBuffer.current = ""; }, 500);
+        const match = options.findIndex((o) => o.textContent?.trim().toLocaleLowerCase().startsWith(typeaheadBuffer.current));
+        if (match >= 0) { event.preventDefault(); focusOption(match); }
       }
     };
 
@@ -239,26 +156,19 @@ export function useExclusivePicker<T extends string>() {
     if (!container.querySelector("input, textarea")) {
       openingFocusFrame = window.requestAnimationFrame(() => {
         openingFocusFrame = undefined;
-        const selectedIndex = options.findIndex((option) => option.dataset.active === "true");
-        focusOption(selectedIndex >= 0 ? selectedIndex : 0);
+        const selected = options.findIndex((o) => o.dataset.active === "true");
+        focusOption(selected >= 0 ? selected : 0);
       });
     }
-
     return () => {
-      if (openingFocusFrame !== undefined) {
-        window.cancelAnimationFrame(openingFocusFrame);
-      }
+      if (openingFocusFrame !== undefined) window.cancelAnimationFrame(openingFocusFrame);
       container.removeEventListener("keydown", onKeyDown);
       observer.disconnect();
       trigger.removeAttribute("aria-controls");
     };
   }, [active, close]);
 
-
-  useEffect(() => () => {
-    clearTimeout(closingTimer.current);
-    clearTimeout(typeaheadTimer.current);
-  }, []);
+  useEffect(() => () => { clearTimeout(closingTimer.current); clearTimeout(typeaheadTimer.current); }, []);
 
   return { active, isOpen, isExpanded, toggle, close, setRef, popoverClass };
 }

@@ -92,27 +92,24 @@ fn default_api_suffix(provider: &str) -> &'static str {
     }
 }
 
-fn normalize_api_url(input: Option<&str>, default_base_url: &str, api_suffix: &str) -> String {
-    let raw = input
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(default_base_url);
+fn non_empty_trimmed(input: Option<&str>) -> Option<&str> {
+    input.map(str::trim).filter(|v| !v.is_empty())
+}
 
+fn normalize_api_url(input: Option<&str>, default_base_url: &str, api_suffix: &str) -> String {
+    let raw = non_empty_trimmed(input).unwrap_or(default_base_url);
     if let Some(explicit) = raw.strip_suffix('#') {
         return explicit.trim_end_matches('/').to_string();
     }
-
     let trimmed = raw.trim_end_matches('/');
     let lower = trimmed.to_ascii_lowercase();
     if lower.ends_with("/chat/completions") || lower.ends_with("/responses") {
-        return trimmed.to_string();
+        trimmed.to_string()
+    } else if lower.ends_with("/v1") || lower.ends_with("/api/v3") {
+        format!("{trimmed}/{api_suffix}")
+    } else {
+        format!("{trimmed}/v1/{api_suffix}")
     }
-
-    if lower.ends_with("/v1") || lower.ends_with("/api/v3") {
-        return format!("{trimmed}/{api_suffix}");
-    }
-
-    format!("{trimmed}/v1/{api_suffix}")
 }
 
 fn normalize_anthropic_url(input: &str) -> String {
@@ -120,51 +117,41 @@ fn normalize_anthropic_url(input: &str) -> String {
     if trimmed.is_empty() {
         return "https://api.anthropic.com/v1/messages".to_string();
     }
-
     if let Some(explicit) = trimmed.strip_suffix('#') {
         return explicit.trim_end_matches('/').to_string();
     }
-
     let lower = trimmed.to_ascii_lowercase();
     if lower.ends_with("/messages") {
-        return trimmed.to_string();
+        trimmed.to_string()
+    } else if lower.ends_with("/v1") {
+        format!("{trimmed}/messages")
+    } else {
+        format!("{trimmed}/v1/messages")
     }
-    if lower.ends_with("/v1") {
-        return format!("{trimmed}/messages");
-    }
-
-    format!("{trimmed}/v1/messages")
 }
 
 fn normalize_models_url(input: Option<&str>, default_base_url: &str) -> String {
-    let raw = input
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(default_base_url);
-
-    let trimmed = raw.trim_end_matches('#').trim_end_matches('/');
+    let trimmed = non_empty_trimmed(input)
+        .unwrap_or(default_base_url)
+        .trim_end_matches('#')
+        .trim_end_matches('/');
     let lower = trimmed.to_ascii_lowercase();
-
     if lower.ends_with("/models") {
         return trimmed.to_string();
     }
-    if lower.ends_with("/chat/completions") {
-        return format!(
-            "{}/models",
-            trimmed[..trimmed.len() - "/chat/completions".len()].trim_end_matches('/')
-        );
-    }
-    if lower.ends_with("/responses") {
-        return format!(
-            "{}/models",
-            trimmed[..trimmed.len() - "/responses".len()].trim_end_matches('/')
-        );
+    for suffix in ["/chat/completions", "/responses"] {
+        if lower.ends_with(suffix) {
+            return format!(
+                "{}/models",
+                trimmed[..trimmed.len() - suffix.len()].trim_end_matches('/')
+            );
+        }
     }
     if lower.ends_with("/v1") || lower.ends_with("/api/v3") {
-        return format!("{trimmed}/models");
+        format!("{trimmed}/models")
+    } else {
+        format!("{trimmed}/v1/models")
     }
-
-    format!("{trimmed}/v1/models")
 }
 
 fn is_preset(provider: &str) -> bool {
@@ -182,64 +169,51 @@ fn endpoint_for_provider(
 ) -> LlmEndpoint {
     if is_preset(provider) {
         let (default_base_url, default_model, timeout_secs) = default_endpoint_parts(provider);
-        let use_active_overrides = provider == config.resolve_active_provider();
-        let use_custom_endpoint = provider == CUSTOM && use_active_overrides;
-        let api_suffix = default_api_suffix(provider);
+        let active = provider == config.resolve_active_provider();
+        let custom_url = (provider == CUSTOM && active)
+            .then_some(config.custom_base_url.as_deref())
+            .flatten();
         LlmEndpoint {
             provider: provider.to_string(),
-            api_url: if use_custom_endpoint {
-                normalize_api_url(
-                    config.custom_base_url.as_deref(),
-                    default_base_url,
-                    api_suffix,
-                )
-            } else {
-                normalize_api_url(None, default_base_url, api_suffix)
-            },
-            model: model_override
-                .or(config
-                    .custom_model
-                    .as_deref()
-                    .filter(|_| use_active_overrides))
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or(default_model)
-                .to_string(),
+            api_url: normalize_api_url(custom_url, default_base_url, default_api_suffix(provider)),
+            model: non_empty_trimmed(
+                model_override
+                    .or_else(|| active.then_some(config.custom_model.as_deref()).flatten()),
+            )
+            .unwrap_or(default_model)
+            .to_string(),
             timeout_secs,
             api_format: ApiFormat::OpenaiCompat,
         }
     } else if let Some(cp) = config.custom_providers.iter().find(|p| p.id == provider) {
         let model = model_override.unwrap_or(&cp.model);
-        let api_url = match cp.api_format {
-            ApiFormat::Anthropic => normalize_anthropic_url(&cp.base_url),
-            ApiFormat::OpenaiCompat => normalize_api_url(
-                Some(&cp.base_url),
-                "http://127.0.0.1:8000",
-                "chat/completions",
-            ),
-        };
+        let is_anthropic = cp.api_format == ApiFormat::Anthropic;
         LlmEndpoint {
             provider: provider.to_string(),
-            api_url,
+            api_url: if is_anthropic {
+                normalize_anthropic_url(&cp.base_url)
+            } else {
+                normalize_api_url(
+                    Some(&cp.base_url),
+                    "http://127.0.0.1:8000",
+                    "chat/completions",
+                )
+            },
             model: if model.trim().is_empty() {
                 default_endpoint_parts(OPENAI).1.to_string()
             } else {
                 model.to_string()
             },
-            timeout_secs: if cp.api_format == ApiFormat::Anthropic {
-                30
-            } else {
-                10
-            },
+            timeout_secs: if is_anthropic { 30 } else { 10 },
             api_format: cp.api_format.clone(),
         }
     } else {
-        let (base, model, timeout) = default_endpoint_parts(CEREBRAS);
+        let (base, model, timeout_secs) = default_endpoint_parts(CEREBRAS);
         LlmEndpoint {
             provider: CEREBRAS.to_string(),
             api_url: normalize_api_url(None, base, "chat/completions"),
             model: model.to_string(),
-            timeout_secs: timeout,
+            timeout_secs,
             api_format: ApiFormat::OpenaiCompat,
         }
     }
@@ -270,24 +244,23 @@ pub fn validation_endpoint_for_config(config: &LlmProviderConfig) -> LlmEndpoint
 }
 
 pub fn screen_vision_endpoint_for_config(config: &LlmProviderConfig) -> Option<LlmEndpoint> {
-    let provider = config.resolve_screen_vision_provider()?;
-    let model = config.screen_vision_model()?;
-    Some(endpoint_for_provider(config, &provider, Some(model)))
+    Some(endpoint_for_provider(
+        config,
+        &config.resolve_screen_vision_provider()?,
+        Some(config.screen_vision_model()?),
+    ))
 }
 
 pub fn image_support_probe_url(endpoint: &LlmEndpoint) -> Option<String> {
     if endpoint.api_format != ApiFormat::OpenaiCompat {
         return None;
     }
-
-    let model = endpoint.model.trim();
-    if model.is_empty() {
-        return None;
-    }
-
-    let models_url = normalize_models_url(Some(&endpoint.api_url), &endpoint.api_url);
-    let mut url = reqwest::Url::parse(&models_url).ok()?;
-
+    let model = non_empty_trimmed(Some(&endpoint.model))?;
+    let mut url = reqwest::Url::parse(&normalize_models_url(
+        Some(&endpoint.api_url),
+        &endpoint.api_url,
+    ))
+    .ok()?;
     if endpoint.provider != DEEPSEEK {
         let mut segments = url.path_segments_mut().ok()?;
         segments.pop_if_empty();
@@ -297,11 +270,7 @@ pub fn image_support_probe_url(endpoint: &LlmEndpoint) -> Option<String> {
 }
 
 pub fn cerebras_public_model_probe_url(model: &str) -> Option<String> {
-    let model = model.trim();
-    if model.is_empty() {
-        return None;
-    }
-
+    let model = non_empty_trimmed(Some(model))?;
     let mut url = reqwest::Url::parse("https://api.cerebras.ai/public/v1/models/").ok()?;
     {
         let mut segments = url.path_segments_mut().ok()?;
@@ -313,15 +282,12 @@ pub fn cerebras_public_model_probe_url(model: &str) -> Option<String> {
 }
 
 pub fn should_probe_cerebras_public_model_metadata(endpoint: &LlmEndpoint) -> bool {
-    if is_cerebras_like_endpoint(endpoint) {
-        return true;
-    }
-
-    endpoint
-        .model
-        .trim()
-        .to_ascii_lowercase()
-        .contains("gpt-oss")
+    is_cerebras_like_endpoint(endpoint)
+        || endpoint
+            .model
+            .trim()
+            .to_ascii_lowercase()
+            .contains("gpt-oss")
 }
 
 pub fn parse_image_input_support_from_model_metadata(payload: &Value) -> Option<bool> {
@@ -330,30 +296,23 @@ pub fn parse_image_input_support_from_model_metadata(payload: &Value) -> Option<
         .and_then(Value::as_array)
         .and_then(|items| items.first())
         .unwrap_or(payload);
-
-    let modalities = model.get("input_modalities")?.as_array()?;
-    let normalized = modalities
+    let normalized: Vec<_> = model
+        .get("input_modalities")?
+        .as_array()?
         .iter()
         .filter_map(Value::as_str)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .collect::<Vec<_>>();
-
-    if normalized.is_empty() {
-        return None;
-    }
-
+        .map(|v| v.trim().to_ascii_lowercase())
+        .collect();
     if normalized
         .iter()
-        .any(|value| value == "image" || value == "input_image")
+        .any(|v| v == "image" || v == "input_image")
     {
-        return Some(true);
+        Some(true)
+    } else if normalized.iter().any(|v| v == "text") {
+        Some(false)
+    } else {
+        None
     }
-
-    if normalized.iter().any(|value| value == "text") {
-        return Some(false);
-    }
-
-    None
 }
 
 pub async fn probe_image_support_from_provider_metadata(
@@ -364,7 +323,6 @@ pub async fn probe_image_support_from_provider_metadata(
     if codex_oauth_service::decode_chatgpt_bearer_token(api_key).is_some() {
         return None;
     }
-
     let mut probe_targets = Vec::new();
     if let Some(url) = image_support_probe_url(endpoint) {
         probe_targets.push((url, true));
@@ -376,7 +334,6 @@ pub async fn probe_image_support_from_provider_metadata(
             }
         }
     }
-
     for (url, use_auth) in probe_targets {
         let mut request = http_client
             .get(&url)
@@ -387,39 +344,30 @@ pub async fn probe_image_support_from_provider_metadata(
             };
             request = request.headers(headers);
         }
-
-        let response = match request.send().await {
-            Ok(response) => response,
-            Err(err) => {
-                log::debug!("探测模型图片能力失败: url={}, err={}", url, err);
-                continue;
-            }
+        let Ok(response) = request.send().await.inspect_err(|err| {
+            log::debug!("探测模型图片能力失败: url={url}, err={err}");
+        }) else {
+            continue;
         };
-
         if !response.status().is_success() {
             log::debug!(
-                "模型图片能力探测返回非成功状态: status={}, url={}",
-                response.status(),
-                url
+                "模型图片能力探测返回非成功状态: status={}, url={url}",
+                response.status()
             );
             continue;
         }
-
-        let payload = match response.json::<Value>().await {
-            Ok(payload) => payload,
-            Err(err) => {
-                log::debug!("解析模型图片能力元数据失败: url={}, err={}", url, err);
-                continue;
-            }
+        let Ok(payload) = response.json::<Value>().await.inspect_err(|err| {
+            log::debug!("解析模型图片能力元数据失败: url={url}, err={err}");
+        }) else {
+            continue;
         };
-
         let metadata = if endpoint.provider == DEEPSEEK {
             let Some(model) = payload
                 .get("data")
                 .and_then(Value::as_array)
                 .and_then(|models| {
-                    models.iter().find(|model| {
-                        model.get("id").and_then(Value::as_str) == Some(endpoint.model.trim())
+                    models.iter().find(|m| {
+                        m.get("id").and_then(Value::as_str) == Some(endpoint.model.trim())
                     })
                 })
             else {
@@ -433,7 +381,6 @@ pub async fn probe_image_support_from_provider_metadata(
             return Some(supported);
         }
     }
-
     None
 }
 
@@ -448,42 +395,11 @@ pub fn endpoint_for_preview(
             active: provider.to_string(),
             custom_base_url: base_url.map(str::to_string),
             custom_model: model.map(str::to_string),
-            reasoning_mode: LlmReasoningMode::ProviderDefault,
-            polish_reasoning_mode: None,
-            assistant_reasoning_mode: None,
-            assistant_use_separate_model: false,
-            assistant_model: None,
-            assistant_provider: None,
-            selection_reasoning_mode: None,
-            selection_use_separate_model: false,
-            selection_model: None,
-            selection_provider: None,
-            custom_providers: Vec::new(),
-            validation_use_separate_model: false,
-            validation_provider: None,
-            validation_model: None,
-            screen_vision_enabled: false,
-            screen_vision_provider: None,
-            screen_vision_model: None,
-            openai_auth_mode: None,
-            openai_fast_mode: false,
-            xai_auth_mode: None,
+            ..LlmProviderConfig::default()
         }
     } else {
         LlmProviderConfig {
             active: provider.to_string(),
-            custom_base_url: None,
-            custom_model: None,
-            reasoning_mode: LlmReasoningMode::ProviderDefault,
-            polish_reasoning_mode: None,
-            assistant_reasoning_mode: None,
-            assistant_use_separate_model: false,
-            assistant_model: None,
-            assistant_provider: None,
-            selection_reasoning_mode: None,
-            selection_use_separate_model: false,
-            selection_model: None,
-            selection_provider: None,
             custom_providers: vec![CustomProvider {
                 id: provider.to_string(),
                 name: provider.to_string(),
@@ -491,18 +407,9 @@ pub fn endpoint_for_preview(
                 model: model.unwrap_or_default().to_string(),
                 api_format,
             }],
-            validation_use_separate_model: false,
-            validation_provider: None,
-            validation_model: None,
-            screen_vision_enabled: false,
-            screen_vision_provider: None,
-            screen_vision_model: None,
-            openai_auth_mode: None,
-            openai_fast_mode: false,
-            xai_auth_mode: None,
+            ..LlmProviderConfig::default()
         }
     };
-
     endpoint_for_config(&config)
 }
 
@@ -525,99 +432,107 @@ pub fn image_support_cache_key(endpoint: &LlmEndpoint) -> String {
     )
 }
 
+fn contains_any(text: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| text.contains(needle))
+}
+
 fn indicates_unsupported(normalized: &str) -> bool {
-    normalized.contains("not supported")
-        || normalized.contains("unsupported")
-        || normalized.contains("does not support")
-        || normalized.contains("not permitted")
-        || normalized.contains("are not valid")
-        || normalized.contains("invalidparameter")
-        || normalized.contains("invalid parameter")
-        || normalized.contains("badrequest")
+    contains_any(
+        normalized,
+        &[
+            "not supported",
+            "unsupported",
+            "does not support",
+            "not permitted",
+            "are not valid",
+            "invalidparameter",
+            "invalid parameter",
+            "badrequest",
+        ],
+    )
 }
 
 pub fn looks_like_image_input_unsupported_error(message: &str) -> bool {
-    let normalized = message.to_ascii_lowercase();
-    let mentions_image = normalized.contains("image")
-        || normalized.contains("vision")
-        || normalized.contains("multimodal")
-        || normalized.contains("input_image")
-        || normalized.contains("image_url");
-
-    mentions_image
-        && (indicates_unsupported(&normalized)
-            || normalized.contains("invalid image")
-            || normalized.contains("invalid content type")
-            || normalized.contains("unsupported content type")
-            || normalized.contains("unsupported modality")
-            || normalized.contains("modalities are not supported")
-            || (normalized.contains("unknown variant")
-                && normalized.contains("expected")
-                && normalized.contains("text"))
-            || normalized.contains("invalid_value"))
+    let n = message.to_ascii_lowercase();
+    contains_any(
+        &n,
+        &["image", "vision", "multimodal", "input_image", "image_url"],
+    ) && (indicates_unsupported(&n)
+        || contains_any(
+            &n,
+            &[
+                "invalid image",
+                "invalid content type",
+                "unsupported content type",
+                "unsupported modality",
+                "modalities are not supported",
+                "invalid_value",
+            ],
+        )
+        || (n.contains("unknown variant") && n.contains("expected") && n.contains("text")))
 }
 
 pub fn looks_like_web_search_unsupported_error(message: &str) -> bool {
-    let normalized = message.to_ascii_lowercase();
-    let mentions_search = normalized.contains("web_search")
-        || normalized.contains("web search")
-        || normalized.contains("websearch")
-        || normalized.contains("search_preview");
-
-    mentions_search
-        && (indicates_unsupported(&normalized)
-            || normalized.contains("unknown")
-            || normalized.contains("invalid"))
+    let n = message.to_ascii_lowercase();
+    contains_any(
+        &n,
+        &["web_search", "web search", "websearch", "search_preview"],
+    ) && (indicates_unsupported(&n) || contains_any(&n, &["unknown", "invalid"]))
 }
 
 pub fn looks_like_json_output_unsupported_error(message: &str) -> bool {
-    let normalized = message.to_ascii_lowercase();
-    let mentions_json_output = normalized.contains("response_format")
-        || normalized.contains("json_object")
-        || normalized.contains("text.format")
-        || normalized.contains("json schema")
-        || normalized.contains("structured output");
-
-    mentions_json_output && indicates_unsupported(&normalized)
+    let n = message.to_ascii_lowercase();
+    contains_any(
+        &n,
+        &[
+            "response_format",
+            "json_object",
+            "text.format",
+            "json schema",
+            "structured output",
+        ],
+    ) && indicates_unsupported(&n)
 }
 
 pub fn looks_like_reasoning_unsupported_error(message: &str) -> bool {
-    let normalized = message.to_ascii_lowercase();
-    let mentions_reasoning = normalized.contains("reasoning")
-        || normalized.contains("reasoning_effort")
-        || normalized.contains("thinking")
-        || normalized.contains("chat_template_kwargs")
-        || normalized.contains("budget_tokens")
-        || normalized.contains("reasoning_content");
-
-    mentions_reasoning
-        && (indicates_unsupported(&normalized) || normalized.contains("unknown parameter"))
+    let n = message.to_ascii_lowercase();
+    contains_any(
+        &n,
+        &[
+            "reasoning",
+            "reasoning_effort",
+            "thinking",
+            "chat_template_kwargs",
+            "budget_tokens",
+            "reasoning_content",
+        ],
+    ) && (indicates_unsupported(&n) || n.contains("unknown parameter"))
 }
 
 fn endpoint_host(endpoint: &LlmEndpoint) -> Option<String> {
     reqwest::Url::parse(&endpoint.api_url)
         .ok()
-        .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()))
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
 }
 
 fn endpoint_host_matches(endpoint: &LlmEndpoint, domain: &str) -> bool {
-    let Some(host) = endpoint_host(endpoint) else {
-        return false;
-    };
-    host == domain || host.ends_with(&format!(".{domain}"))
+    endpoint_host(endpoint)
+        .is_some_and(|host| host == domain || host.ends_with(&format!(".{domain}")))
+}
+
+fn model_tail_lower(model: &str) -> String {
+    let n = model.trim().to_ascii_lowercase();
+    n.rsplit('/').next().unwrap_or(&n).to_string()
 }
 
 pub fn is_volcengine_like_endpoint(endpoint: &LlmEndpoint) -> bool {
     if endpoint.api_format != ApiFormat::OpenaiCompat {
         return false;
     }
-
     let model = endpoint.model.trim().to_ascii_lowercase();
-
     endpoint_host_matches(endpoint, "volces.com")
         || endpoint_host_matches(endpoint, "volcengine.com")
-        || model.contains("doubao")
-        || model.contains("seed-")
+        || contains_any(&model, &["doubao", "seed-"])
 }
 
 fn is_xai_like_endpoint(endpoint: &LlmEndpoint) -> bool {
@@ -626,31 +541,20 @@ fn is_xai_like_endpoint(endpoint: &LlmEndpoint) -> bool {
         || endpoint_host_matches(endpoint, "cli-chat-proxy.grok.com")
 }
 
-fn grok_model_tail(model: &str) -> &str {
-    let normalized = model.trim();
-    normalized.rsplit('/').next().unwrap_or(normalized)
-}
-
 fn supports_xai_reasoning(model: &str) -> bool {
-    grok_model_tail(model)
-        .to_ascii_lowercase()
-        .starts_with("grok-")
-}
-
-fn grok_supports_disabled_reasoning(model: &str) -> bool {
-    let tail = grok_model_tail(model).to_ascii_lowercase();
-    tail.starts_with("grok-4.3") || tail.starts_with("grok-3")
+    model_tail_lower(model).starts_with("grok-")
 }
 
 fn grok_effort_for_mode(model: &str, mode: LlmReasoningMode) -> Option<&'static str> {
+    let tail = model_tail_lower(model);
     match mode {
-        LlmReasoningMode::Off => {
-            if grok_supports_disabled_reasoning(model) {
-                Some("none")
+        LlmReasoningMode::Off => Some(
+            if tail.starts_with("grok-4.3") || tail.starts_with("grok-3") {
+                "none"
             } else {
-                Some("low")
-            }
-        }
+                "low"
+            },
+        ),
         LlmReasoningMode::Light => Some("low"),
         LlmReasoningMode::Balanced => Some("medium"),
         LlmReasoningMode::Deep => Some("high"),
@@ -679,52 +583,42 @@ const GPT5_EFFORTS: &[&str] = &["minimal", "low", "medium", "high"];
 const GPT5_1_EFFORTS: &[&str] = &["none", "low", "medium", "high"];
 const GPT5_2_54_EFFORTS: &[&str] = &["none", "low", "medium", "high", "xhigh"];
 const GPT5_5_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
-
 const GPT5_6_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const GPT5_PRO_EFFORTS: &[&str] = &["high"];
 const GPT5_2_54_PRO_EFFORTS: &[&str] = &["medium", "high", "xhigh"];
-const GPT5_2_3_CODEX_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 const GPT5_1_CODEX_MAX_EFFORTS: &[&str] = &["none", "medium", "high", "xhigh"];
 
 fn openai_reasoning_efforts(model: &str) -> Option<&'static [&'static str]> {
-    let normalized = model.trim().to_ascii_lowercase();
-    let tail = normalized.rsplit('/').next().unwrap_or(&normalized);
-    match tail {
-        "gpt-5-pro" => Some(GPT5_PRO_EFFORTS),
-        _ if tail.starts_with("gpt-5-pro-") => Some(GPT5_PRO_EFFORTS),
-        "gpt-5.2-pro" | "gpt-5.4-pro" | "gpt-5.5-pro" => Some(GPT5_2_54_PRO_EFFORTS),
-        _ if tail.starts_with("gpt-5.2-pro-")
-            || tail.starts_with("gpt-5.4-pro-")
-            || tail.starts_with("gpt-5.5-pro-") =>
-        {
-            Some(GPT5_2_54_PRO_EFFORTS)
-        }
-        "gpt-5.2-codex" | "gpt-5.3-codex" => Some(GPT5_2_3_CODEX_EFFORTS),
-        _ if tail.starts_with("gpt-5.2-codex-") || tail.starts_with("gpt-5.3-codex-") => {
-            Some(GPT5_2_3_CODEX_EFFORTS)
-        }
-        "gpt-5.1-codex-max" => Some(GPT5_1_CODEX_MAX_EFFORTS),
-        _ if tail.starts_with("gpt-5.1-codex-max-") => Some(GPT5_1_CODEX_MAX_EFFORTS),
-        "gpt-5-mini" | "gpt-5-nano" => Some(GPT5_EFFORTS),
-        _ if tail.starts_with("gpt-5-mini-") || tail.starts_with("gpt-5-nano-") => {
-            Some(GPT5_EFFORTS)
-        }
-        "gpt-5.1" => Some(GPT5_1_EFFORTS),
-        _ if tail.starts_with("gpt-5.1-") => Some(GPT5_1_EFFORTS),
-        "gpt-5.2" | "gpt-5.4" => Some(GPT5_2_54_EFFORTS),
-        _ if tail.starts_with("gpt-5.2-") || tail.starts_with("gpt-5.4-") => {
-            Some(GPT5_2_54_EFFORTS)
-        }
-        "gpt-5.5" => Some(GPT5_5_EFFORTS),
-        _ if tail.starts_with("gpt-5.5-") => Some(GPT5_5_EFFORTS),
-        "gpt-5.6" => Some(GPT5_6_EFFORTS),
-        _ if tail.starts_with("gpt-5.6-") => Some(GPT5_6_EFFORTS),
-        "gpt-6-astra" => Some(GPT5_6_EFFORTS),
-        "gpt-6-sol" | "gpt-6.1-sol" | "gpt-6-luna" => Some(GPT5_6_EFFORTS),
-        "gpt-5" => Some(GPT5_EFFORTS),
-        _ if tail.starts_with("gpt-5-") => Some(GPT5_EFFORTS),
-        _ => None,
+    let tail = model_tail_lower(model);
+    if matches!(
+        tail.as_str(),
+        "gpt-6-astra" | "gpt-6-sol" | "gpt-6.1-sol" | "gpt-6-luna"
+    ) {
+        return Some(GPT5_6_EFFORTS);
     }
+    const PREFIX_FAMILIES: &[(&[&str], &[&str])] = &[
+        (&["gpt-5-pro"], GPT5_PRO_EFFORTS),
+        (
+            &["gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro"],
+            GPT5_2_54_PRO_EFFORTS,
+        ),
+        (
+            &["gpt-5.2-codex", "gpt-5.3-codex", "gpt-5.5"],
+            GPT5_5_EFFORTS,
+        ),
+        (&["gpt-5.1-codex-max"], GPT5_1_CODEX_MAX_EFFORTS),
+        (&["gpt-5-mini", "gpt-5-nano"], GPT5_EFFORTS),
+        (&["gpt-5.1"], GPT5_1_EFFORTS),
+        (&["gpt-5.2", "gpt-5.4"], GPT5_2_54_EFFORTS),
+        (&["gpt-5.6"], GPT5_6_EFFORTS),
+        (&["gpt-5"], GPT5_EFFORTS),
+    ];
+    PREFIX_FAMILIES.iter().find_map(|(bases, efforts)| {
+        bases
+            .iter()
+            .any(|b| tail == *b || tail.strip_prefix(b).is_some_and(|r| r.starts_with('-')))
+            .then_some(*efforts)
+    })
 }
 
 fn openai_effort_for_mode(model: &str, mode: LlmReasoningMode) -> Option<&'static str> {
@@ -737,59 +631,62 @@ fn openai_effort_for_mode(model: &str, mode: LlmReasoningMode) -> Option<&'stati
         LlmReasoningMode::ProviderDefault => return None,
     }
     .min(efforts.len() - 1);
-
     Some(efforts[index])
 }
 
 fn supports_anthropic_thinking(model: &str) -> bool {
-    let model = model.trim().to_ascii_lowercase();
-    model.contains("claude-3-7-sonnet")
-        || model.contains("claude-sonnet-4")
-        || model.contains("claude-opus-4")
+    contains_any(
+        &model.trim().to_ascii_lowercase(),
+        &["claude-3-7-sonnet", "claude-sonnet-4", "claude-opus-4"],
+    )
 }
 
 fn supports_volcengine_thinking(model: &str) -> bool {
-    let model = model.trim().to_ascii_lowercase();
-    (model.contains("doubao-seed-1-6-")
-        || model.contains("doubao-seed-2-0-")
-        || model.contains("doubao-1.5-thinking-pro")
-        || model.contains("doubao"))
-        && (model.contains("thinking")
-            || model.contains("flash")
-            || model.contains("seed-2-0-mini")
-            || model.contains("seed-2-0-lite")
-            || model.contains("seed-2-0-pro"))
+    let m = model.trim().to_ascii_lowercase();
+    m.contains("doubao")
+        && contains_any(
+            &m,
+            &[
+                "thinking",
+                "flash",
+                "seed-2-0-mini",
+                "seed-2-0-lite",
+                "seed-2-0-pro",
+            ],
+        )
 }
 
 fn supports_siliconflow_reasoning(model: &str) -> bool {
-    let normalized = model.trim().to_ascii_lowercase();
-    let tail = normalized.rsplit('/').next().unwrap_or(&normalized);
-    normalized.contains("qwen/qwen3-")
-        || tail == "qwen3.8-27b"
-        || normalized.contains("qwen/qwq-")
-        || normalized.contains("thudm/glm-z1-")
-        || normalized.contains("minimaxai/minimax-m2.1")
-        || normalized.contains("tencent/hunyuan-a13b-instruct")
-        || normalized.contains("deepseek-ai/deepseek-r1")
-        || normalized.contains("glm-4.1v-9b-thinking")
+    let n = model.trim().to_ascii_lowercase();
+    let tail = n.rsplit('/').next().unwrap_or(&n);
+    contains_any(
+        &n,
+        &[
+            "qwen/qwen3-",
+            "qwen/qwq-",
+            "thudm/glm-z1-",
+            "minimaxai/minimax-m2.1",
+            "tencent/hunyuan-a13b-instruct",
+            "deepseek-ai/deepseek-r1",
+            "glm-4.1v-9b-thinking",
+        ],
+    ) || tail == "qwen3.8-27b"
         || tail.starts_with("qwen3-")
         || tail.starts_with("qwq-")
         || tail.starts_with("glm-z1-")
-        || tail.contains("deepseek-r1")
-        || tail.contains("thinking")
+        || contains_any(tail, &["deepseek-r1", "thinking"])
 }
 
 fn supports_cerebras_reasoning(model: &str) -> bool {
-    let normalized = model.trim().to_ascii_lowercase();
-    let tail = normalized.rsplit('/').next().unwrap_or(&normalized);
-    matches!(tail, "gpt-oss-120b" | "qwen-3.8-27b")
+    matches!(
+        model_tail_lower(model).as_str(),
+        "gpt-oss-120b" | "qwen-3.8-27b"
+    )
 }
 
 fn supports_deepseek_thinking(model: &str) -> bool {
-    let normalized = model.trim().to_ascii_lowercase();
-    let tail = normalized.rsplit('/').next().unwrap_or(&normalized);
     matches!(
-        tail,
+        model_tail_lower(model).as_str(),
         "deepseek-flash"
             | "deepseek-v4-flash"
             | "deepseek-v4-pro"
@@ -813,53 +710,48 @@ enum ReasoningControlKind {
 }
 
 impl ReasoningControlKind {
-    fn strategy_name(self) -> &'static str {
+    fn info(self) -> (&'static str, &'static str) {
         match self {
-            Self::OpenaiEffort => "openai_reasoning_effort",
-            Self::XaiReasoningEffort => "xai_reasoning_effort",
-            Self::AnthropicThinking => "anthropic_thinking",
-            Self::DeepSeekThinkingToggle => "deepseek_thinking",
-            Self::SiliconFlowThinkingBudget => "siliconflow_thinking_budget",
-            Self::CerebrasReasoningEffort => "cerebras_reasoning_effort",
-            Self::CerebrasGlmToggle => "cerebras_disable_reasoning",
-            Self::VolcengineThinkingType => "volcengine_thinking_type",
-            Self::OpenRouterReasoning => "openrouter_reasoning",
-            Self::AutoOpenaiCompat => "auto_openai_compat_probe",
-        }
-    }
-
-    fn summary(self) -> &'static str {
-        match self {
-            Self::OpenaiEffort => {
-                "当前模型支持 reasoning effort；关闭/轻量/标准/深度会映射为对应的推理强度。"
-            }
-            Self::XaiReasoningEffort => {
-                "当前 Grok 模型支持 reasoning.effort；关闭/轻量会映射为 low（Grok 4.5 及后续模型无法关闭思考，省略参数会默认 high）。"
-            }
-            Self::AnthropicThinking => {
-                "当前模型支持 extended thinking；会映射为 thinking + budget_tokens。"
-            }
-            Self::DeepSeekThinkingToggle => {
-                "当前模型支持 thinking.type；关闭会下发 disabled，其余档位会启用 thinking。"
-            }
-            Self::SiliconFlowThinkingBudget => {
-                "当前模型支持 thinking_budget；不同档位会映射为不同预算。"
-            }
-            Self::CerebrasReasoningEffort => {
-                "当前模型支持 reasoning_effort；不同档位会映射为不同强度。"
-            }
-            Self::CerebrasGlmToggle => {
-                "当前模型支持 disable_reasoning；关闭会禁用推理，其余档位会启用推理。"
-            }
-            Self::VolcengineThinkingType => {
-                "当前模型支持 thinking.type；关闭=disabled，轻量/标准=auto，深度=enabled。"
-            }
-            Self::OpenRouterReasoning => {
-                "当前是 OpenRouter 端点，使用统一 reasoning 参数；关闭档下发 reasoning.enabled=false，其余档位映射为 reasoning.effort。"
-            }
-            Self::AutoOpenaiCompat => {
-                "当前是 OpenAI-compatible 后端；会自动探测可用的思考控制参数并缓存成功策略。"
-            }
+            Self::OpenaiEffort => (
+                "openai_reasoning_effort",
+                "当前模型支持 reasoning effort；关闭/轻量/标准/深度会映射为对应的推理强度。",
+            ),
+            Self::XaiReasoningEffort => (
+                "xai_reasoning_effort",
+                "当前 Grok 模型支持 reasoning.effort；关闭/轻量会映射为 low（Grok 4.5 及后续模型无法关闭思考，省略参数会默认 high）。",
+            ),
+            Self::AnthropicThinking => (
+                "anthropic_thinking",
+                "当前模型支持 extended thinking；会映射为 thinking + budget_tokens。",
+            ),
+            Self::DeepSeekThinkingToggle => (
+                "deepseek_thinking",
+                "当前模型支持 thinking.type；关闭会下发 disabled，其余档位会启用 thinking。",
+            ),
+            Self::SiliconFlowThinkingBudget => (
+                "siliconflow_thinking_budget",
+                "当前模型支持 thinking_budget；不同档位会映射为不同预算。",
+            ),
+            Self::CerebrasReasoningEffort => (
+                "cerebras_reasoning_effort",
+                "当前模型支持 reasoning_effort；不同档位会映射为不同强度。",
+            ),
+            Self::CerebrasGlmToggle => (
+                "cerebras_disable_reasoning",
+                "当前模型支持 disable_reasoning；关闭会禁用推理，其余档位会启用推理。",
+            ),
+            Self::VolcengineThinkingType => (
+                "volcengine_thinking_type",
+                "当前模型支持 thinking.type；关闭=disabled，轻量/标准=auto，深度=enabled。",
+            ),
+            Self::OpenRouterReasoning => (
+                "openrouter_reasoning",
+                "当前是 OpenRouter 端点，使用统一 reasoning 参数；关闭档下发 reasoning.enabled=false，其余档位映射为 reasoning.effort。",
+            ),
+            Self::AutoOpenaiCompat => (
+                "auto_openai_compat_probe",
+                "当前是 OpenAI-compatible 后端；会自动探测可用的思考控制参数并缓存成功策略。",
+            ),
         }
     }
 }
@@ -869,60 +761,40 @@ fn reasoning_control_kind(
     uses_responses_api: bool,
 ) -> Option<ReasoningControlKind> {
     let model = endpoint.model.trim();
-
     if endpoint.api_format == ApiFormat::Anthropic {
         return supports_anthropic_thinking(model)
             .then_some(ReasoningControlKind::AnthropicThinking);
     }
-
     if is_openrouter_like_endpoint(endpoint) {
         return Some(ReasoningControlKind::OpenRouterReasoning);
     }
-
     if is_volcengine_like_endpoint(endpoint)
         && !uses_responses_api
         && supports_volcengine_thinking(model)
     {
         return Some(ReasoningControlKind::VolcengineThinkingType);
     }
-
     if is_deepseek_like_endpoint(endpoint) && supports_deepseek_thinking(model) {
         return Some(ReasoningControlKind::DeepSeekThinkingToggle);
     }
-
     if is_siliconflow_like_endpoint(endpoint) && supports_siliconflow_reasoning(model) {
         return Some(ReasoningControlKind::SiliconFlowThinkingBudget);
     }
-
     if is_xai_like_endpoint(endpoint) && supports_xai_reasoning(model) {
         return Some(ReasoningControlKind::XaiReasoningEffort);
     }
-
-    if is_cerebras_like_endpoint(endpoint) && supports_cerebras_reasoning(model) {
-        return Some(ReasoningControlKind::CerebrasReasoningEffort);
-    }
-
     if is_cerebras_like_endpoint(endpoint) {
-        let normalized = model.trim().to_ascii_lowercase();
-        let tail = normalized.rsplit('/').next().unwrap_or(&normalized);
-        if tail == "zai-glm-4.7" {
+        if supports_cerebras_reasoning(model) {
+            return Some(ReasoningControlKind::CerebrasReasoningEffort);
+        }
+        if model_tail_lower(model) == "zai-glm-4.7" {
             return Some(ReasoningControlKind::CerebrasGlmToggle);
         }
     }
-
-    if is_auto_probe_openai_compatible_endpoint(endpoint) {
+    if endpoint.api_format == ApiFormat::OpenaiCompat && !is_openai_like_endpoint(endpoint) {
         return Some(ReasoningControlKind::AutoOpenaiCompat);
     }
-
-    if openai_reasoning_efforts(model).is_some() {
-        return Some(ReasoningControlKind::OpenaiEffort);
-    }
-
-    None
-}
-
-fn is_auto_probe_openai_compatible_endpoint(endpoint: &LlmEndpoint) -> bool {
-    endpoint.api_format == ApiFormat::OpenaiCompat && !is_openai_like_endpoint(endpoint)
+    openai_reasoning_efforts(model).map(|_| ReasoningControlKind::OpenaiEffort)
 }
 
 pub fn is_openai_like_endpoint(endpoint: &LlmEndpoint) -> bool {
@@ -931,13 +803,13 @@ pub fn is_openai_like_endpoint(endpoint: &LlmEndpoint) -> bool {
 
 pub fn reasoning_support(endpoint: &LlmEndpoint, uses_responses_api: bool) -> LlmReasoningSupport {
     if let Some(kind) = reasoning_control_kind(endpoint, uses_responses_api) {
+        let (strategy, summary) = kind.info();
         return LlmReasoningSupport {
             supported: true,
-            strategy: Some(kind.strategy_name().to_string()),
-            summary: kind.summary().to_string(),
+            strategy: Some(strategy.to_string()),
+            summary: summary.to_string(),
         };
     }
-
     let summary = if endpoint.api_format == ApiFormat::Anthropic {
         "当前 Anthropic 模型不在官方支持 extended thinking 的型号内，思考模式不可用。"
     } else if is_volcengine_like_endpoint(endpoint) {
@@ -953,7 +825,6 @@ pub fn reasoning_support(endpoint: &LlmEndpoint, uses_responses_api: bool) -> Ll
     } else {
         "当前模型未识别到官方思考控制参数，思考模式不可用。"
     };
-
     LlmReasoningSupport {
         supported: false,
         strategy: None,
@@ -967,11 +838,9 @@ pub fn reasoning_support_for_mode(
     mode: LlmReasoningMode,
 ) -> LlmReasoningSupport {
     let support = reasoning_support(endpoint, uses_responses_api);
-    if mode == LlmReasoningMode::ProviderDefault || !support.supported {
-        return support;
-    }
-
-    if is_auto_reasoning_endpoint(endpoint, uses_responses_api)
+    if mode != LlmReasoningMode::ProviderDefault
+        && support.supported
+        && is_auto_reasoning_endpoint(endpoint, uses_responses_api)
         && cached_auto_reasoning_strategy(endpoint, uses_responses_api, mode)
             == Some(AutoReasoningStrategy::NoControls)
     {
@@ -985,25 +854,21 @@ pub fn reasoning_support_for_mode(
             summary: "当前后端已拒绝该档位的思考控制参数，应用会按模型默认行为发送。".to_string(),
         };
     }
-
     support
-}
-
-fn auto_reasoning_intent(mode: LlmReasoningMode) -> &'static str {
-    match mode {
-        LlmReasoningMode::Off => "off",
-        LlmReasoningMode::Light => "light",
-        LlmReasoningMode::Balanced => "balanced",
-        LlmReasoningMode::Deep => "deep",
-        LlmReasoningMode::ProviderDefault => "provider_default",
-    }
 }
 
 fn auto_reasoning_strategy_cache_key(
     endpoint: &LlmEndpoint,
     uses_responses_api: bool,
-    intent: &str,
+    mode: LlmReasoningMode,
 ) -> String {
+    let intent = match mode {
+        LlmReasoningMode::Off => "off",
+        LlmReasoningMode::Light => "light",
+        LlmReasoningMode::Balanced => "balanced",
+        LlmReasoningMode::Deep => "deep",
+        LlmReasoningMode::ProviderDefault => "provider_default",
+    };
     format!(
         "{:?}|{}|{}|{}|{}",
         endpoint.api_format,
@@ -1029,7 +894,7 @@ pub fn cached_auto_reasoning_strategy(
         .get(&auto_reasoning_strategy_cache_key(
             endpoint,
             uses_responses_api,
-            auto_reasoning_intent(mode),
+            mode,
         ))
         .copied()
 }
@@ -1041,11 +906,7 @@ pub fn remember_auto_reasoning_strategy(
     strategy: AutoReasoningStrategy,
 ) {
     auto_reasoning_strategy_cache().lock().insert(
-        auto_reasoning_strategy_cache_key(
-            endpoint,
-            uses_responses_api,
-            auto_reasoning_intent(mode),
-        ),
+        auto_reasoning_strategy_cache_key(endpoint, uses_responses_api, mode),
         strategy,
     );
 }
@@ -1055,71 +916,46 @@ pub fn is_auto_reasoning_endpoint(endpoint: &LlmEndpoint, uses_responses_api: bo
         == Some(ReasoningControlKind::AutoOpenaiCompat)
 }
 
-fn preferred_auto_reasoning_strategy(
-    uses_responses_api: bool,
-    mode: LlmReasoningMode,
-) -> AutoReasoningStrategy {
-    if mode == LlmReasoningMode::Off {
-        AutoReasoningStrategy::TopLevelThinking
-    } else if uses_responses_api {
-        AutoReasoningStrategy::OpenaiResponsesReasoning
+fn set_reasoning_effort(body: &mut Value, uses_responses_api: bool, effort: &str) {
+    if uses_responses_api {
+        body["reasoning"] = serde_json::json!({ "effort": effort });
     } else {
-        AutoReasoningStrategy::OpenaiChatReasoningEffort
+        body["reasoning_effort"] = serde_json::json!(effort);
     }
 }
 
-fn auto_reasoning_fallback_strategies(
-    uses_responses_api: bool,
-    mode: LlmReasoningMode,
-) -> &'static [AutoReasoningStrategy] {
-    const RESPONSES: &[AutoReasoningStrategy] = &[AutoReasoningStrategy::OpenaiChatReasoningEffort];
-    const CHAT_OFF: &[AutoReasoningStrategy] = &[AutoReasoningStrategy::ChatTemplateThinking];
-    const CHAT_EFFORT: &[AutoReasoningStrategy] = &[AutoReasoningStrategy::TopLevelThinking];
-
-    if mode == LlmReasoningMode::Off {
-        CHAT_OFF
-    } else if uses_responses_api {
-        RESPONSES
-    } else {
-        CHAT_EFFORT
-    }
-}
-
-fn auto_effort_for_mode(mode: LlmReasoningMode) -> Option<&'static str> {
+fn standard_effort(mode: LlmReasoningMode) -> Option<&'static str> {
     match mode {
-        LlmReasoningMode::Off => None,
         LlmReasoningMode::Light => Some("low"),
         LlmReasoningMode::Balanced => Some("medium"),
         LlmReasoningMode::Deep => Some("high"),
-        LlmReasoningMode::ProviderDefault => None,
+        LlmReasoningMode::Off | LlmReasoningMode::ProviderDefault => None,
     }
 }
 
 fn apply_auto_reasoning_strategy(
-    body: &mut serde_json::Value,
+    body: &mut Value,
     strategy: AutoReasoningStrategy,
     mode: LlmReasoningMode,
 ) {
     match strategy {
         AutoReasoningStrategy::OpenaiResponsesReasoning => {
-            let Some(effort) = auto_effort_for_mode(mode) else {
-                return;
-            };
-            body["reasoning"] = serde_json::json!({ "effort": effort });
+            if let Some(effort) = standard_effort(mode) {
+                set_reasoning_effort(body, true, effort);
+            }
         }
         AutoReasoningStrategy::OpenaiChatReasoningEffort => {
-            let Some(effort) = auto_effort_for_mode(mode) else {
-                return;
-            };
-            body["reasoning_effort"] = serde_json::json!(effort);
+            if let Some(effort) = standard_effort(mode) {
+                set_reasoning_effort(body, false, effort);
+            }
         }
         AutoReasoningStrategy::TopLevelThinking => {
-            let thinking_type = if mode == LlmReasoningMode::Off {
+            let t = if mode == LlmReasoningMode::Off {
                 "disabled"
             } else {
                 "enabled"
             };
-            body["thinking"] = serde_json::json!({ "type": thinking_type });
+            body["thinking"] = serde_json::json!({ "type": t });
         }
         AutoReasoningStrategy::ChatTemplateThinking => {
             body["chat_template_kwargs"] =
@@ -1129,48 +965,53 @@ fn apply_auto_reasoning_strategy(
     }
 }
 
-pub fn applied_auto_reasoning_strategy(body: &serde_json::Value) -> Option<AutoReasoningStrategy> {
+pub fn applied_auto_reasoning_strategy(body: &Value) -> Option<AutoReasoningStrategy> {
     let map = body.as_object()?;
-    if map.contains_key("thinking") {
-        return Some(AutoReasoningStrategy::TopLevelThinking);
-    }
-    if map.contains_key("chat_template_kwargs") {
-        return Some(AutoReasoningStrategy::ChatTemplateThinking);
-    }
-    if map.contains_key("reasoning") {
-        return Some(AutoReasoningStrategy::OpenaiResponsesReasoning);
-    }
-    if map.contains_key("reasoning_effort") {
-        return Some(AutoReasoningStrategy::OpenaiChatReasoningEffort);
-    }
-    None
+    [
+        ("thinking", AutoReasoningStrategy::TopLevelThinking),
+        (
+            "chat_template_kwargs",
+            AutoReasoningStrategy::ChatTemplateThinking,
+        ),
+        ("reasoning", AutoReasoningStrategy::OpenaiResponsesReasoning),
+        (
+            "reasoning_effort",
+            AutoReasoningStrategy::OpenaiChatReasoningEffort,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(key, strategy)| map.contains_key(key).then_some(strategy))
 }
 
 pub fn auto_reasoning_fallback_bodies(
     endpoint: &LlmEndpoint,
     uses_responses_api: bool,
-    request_body: &serde_json::Value,
+    request_body: &Value,
     mode: LlmReasoningMode,
-) -> Vec<(AutoReasoningStrategy, serde_json::Value)> {
+) -> Vec<(AutoReasoningStrategy, Value)> {
     if !is_auto_reasoning_endpoint(endpoint, uses_responses_api)
         || mode == LlmReasoningMode::ProviderDefault
     {
         return Vec::new();
     }
-
     let cached = cached_auto_reasoning_strategy(endpoint, uses_responses_api, mode);
     if cached == Some(AutoReasoningStrategy::NoControls) {
         return Vec::new();
     }
-
     let current = applied_auto_reasoning_strategy(request_body).or(cached);
     let mut base = request_body.clone();
     strip_reasoning_controls(&mut base);
-
-    auto_reasoning_fallback_strategies(uses_responses_api, mode)
+    let fallbacks: &[AutoReasoningStrategy] = if mode == LlmReasoningMode::Off {
+        &[AutoReasoningStrategy::ChatTemplateThinking]
+    } else if uses_responses_api {
+        &[AutoReasoningStrategy::OpenaiChatReasoningEffort]
+    } else {
+        &[AutoReasoningStrategy::TopLevelThinking]
+    };
+    fallbacks
         .iter()
         .copied()
-        .filter(|strategy| Some(*strategy) != current)
+        .filter(|s| Some(*s) != current)
         .map(|strategy| {
             let mut body = base.clone();
             apply_auto_reasoning_strategy(&mut body, strategy, mode);
@@ -1182,93 +1023,67 @@ pub fn auto_reasoning_fallback_bodies(
 pub fn apply_reasoning_controls(
     endpoint: &LlmEndpoint,
     uses_responses_api: bool,
-    body: &mut serde_json::Value,
+    body: &mut Value,
     mode: LlmReasoningMode,
 ) {
     let Some(kind) = reasoning_control_kind(endpoint, uses_responses_api) else {
         return;
     };
-
     match (kind, mode) {
         (ReasoningControlKind::CerebrasReasoningEffort, LlmReasoningMode::ProviderDefault) => {
             body["reasoning_effort"] = serde_json::json!("low");
         }
         (_, LlmReasoningMode::ProviderDefault) => {}
-        (ReasoningControlKind::AnthropicThinking, _) => {
-            if mode == LlmReasoningMode::Off {
-                return;
-            }
-
+        (ReasoningControlKind::AnthropicThinking, _) if mode != LlmReasoningMode::Off => {
             let budget_tokens = match mode {
-                LlmReasoningMode::Light => 1_024,
                 LlmReasoningMode::Balanced => 2_048,
                 LlmReasoningMode::Deep => 4_096,
                 _ => 1_024,
             };
-            body["thinking"] = serde_json::json!({
-                "type": "enabled",
-                "budget_tokens": budget_tokens,
-            });
+            body["thinking"] =
+                serde_json::json!({ "type": "enabled", "budget_tokens": budget_tokens });
         }
+        (ReasoningControlKind::AnthropicThinking, _) => {}
         (ReasoningControlKind::VolcengineThinkingType, _) => {
-            let thinking_type = match mode {
+            let t = match mode {
                 LlmReasoningMode::Off => "disabled",
-                LlmReasoningMode::Light | LlmReasoningMode::Balanced => "auto",
                 LlmReasoningMode::Deep => "enabled",
-                LlmReasoningMode::ProviderDefault => return,
+                _ => "auto",
             };
-            body["thinking"] = serde_json::json!({ "type": thinking_type });
+            body["thinking"] = serde_json::json!({ "type": t });
         }
         (ReasoningControlKind::DeepSeekThinkingToggle, _) => {
             if uses_responses_api {
-                let effort = match mode {
-                    LlmReasoningMode::Off => "none",
-                    LlmReasoningMode::Light => "low",
-                    LlmReasoningMode::Balanced => "medium",
-                    LlmReasoningMode::Deep => "high",
-                    LlmReasoningMode::ProviderDefault => return,
-                };
-                body["reasoning"] = serde_json::json!({ "effort": effort });
-                return;
-            }
-            let thinking_type = if mode == LlmReasoningMode::Off {
-                "disabled"
+                let effort = standard_effort(mode).unwrap_or("none");
+                set_reasoning_effort(body, true, effort);
             } else {
-                "enabled"
-            };
-            body["thinking"] = serde_json::json!({ "type": thinking_type });
+                let t = if mode == LlmReasoningMode::Off {
+                    "disabled"
+                } else {
+                    "enabled"
+                };
+                body["thinking"] = serde_json::json!({ "type": t });
+            }
+        }
+        (ReasoningControlKind::SiliconFlowThinkingBudget, LlmReasoningMode::Off) => {
+            body["enable_thinking"] = serde_json::json!(false);
         }
         (ReasoningControlKind::SiliconFlowThinkingBudget, _) => {
-            let thinking_budget = match mode {
-                LlmReasoningMode::Off => {
-                    body["enable_thinking"] = serde_json::json!(false);
-                    return;
-                }
+            let budget = match mode {
                 LlmReasoningMode::Light => 1024,
                 LlmReasoningMode::Balanced => 4096,
-                LlmReasoningMode::Deep => 8192,
-                LlmReasoningMode::ProviderDefault => return,
+                _ => 8192,
             };
             body["enable_thinking"] = serde_json::json!(true);
-            body["thinking_budget"] = serde_json::json!(thinking_budget);
+            body["thinking_budget"] = serde_json::json!(budget);
         }
         (ReasoningControlKind::CerebrasReasoningEffort, _) => {
             let effort = match mode {
-                LlmReasoningMode::Off
-                    if endpoint
-                        .model
-                        .trim()
-                        .rsplit('/')
-                        .next()
-                        .is_some_and(|model| model.eq_ignore_ascii_case("qwen-3.8-27b")) =>
-                {
+                LlmReasoningMode::Off if model_tail_lower(&endpoint.model) == "qwen-3.8-27b" => {
                     "none"
                 }
                 LlmReasoningMode::Off => return,
-                LlmReasoningMode::Light => "low",
-                LlmReasoningMode::Balanced => "medium",
-                LlmReasoningMode::Deep => "high",
-                LlmReasoningMode::ProviderDefault => return,
+                _ => standard_effort(mode).unwrap_or("low"),
             };
             body["reasoning_effort"] = serde_json::json!(effort);
         }
@@ -1276,57 +1091,50 @@ pub fn apply_reasoning_controls(
             body["disable_reasoning"] = serde_json::json!(mode == LlmReasoningMode::Off);
         }
         (ReasoningControlKind::OpenRouterReasoning, _) => {
-            let reasoning = match mode {
-                LlmReasoningMode::ProviderDefault => return,
-                LlmReasoningMode::Off => serde_json::json!({ "enabled": false }),
-                LlmReasoningMode::Light => serde_json::json!({ "effort": "low" }),
-                LlmReasoningMode::Balanced => serde_json::json!({ "effort": "medium" }),
-                LlmReasoningMode::Deep => serde_json::json!({ "effort": "high" }),
+            body["reasoning"] = match standard_effort(mode) {
+                Some(effort) => serde_json::json!({ "effort": effort }),
+                None => serde_json::json!({ "enabled": false }),
             };
-            body["reasoning"] = reasoning;
         }
         (ReasoningControlKind::AutoOpenaiCompat, _) => {
-            let Some(strategy) = cached_auto_reasoning_strategy(endpoint, uses_responses_api, mode)
-                .or_else(|| Some(preferred_auto_reasoning_strategy(uses_responses_api, mode)))
-            else {
-                return;
-            };
+            let strategy = cached_auto_reasoning_strategy(endpoint, uses_responses_api, mode)
+                .unwrap_or_else(|| {
+                    if mode == LlmReasoningMode::Off {
+                        AutoReasoningStrategy::TopLevelThinking
+                    } else if uses_responses_api {
+                        AutoReasoningStrategy::OpenaiResponsesReasoning
+                    } else {
+                        AutoReasoningStrategy::OpenaiChatReasoningEffort
+                    }
+                });
             apply_auto_reasoning_strategy(body, strategy, mode);
         }
         (ReasoningControlKind::OpenaiEffort, _) => {
-            let Some(effort) = openai_effort_for_mode(&endpoint.model, mode) else {
-                return;
-            };
-
-            if uses_responses_api {
-                body["reasoning"] = serde_json::json!({ "effort": effort });
-            } else {
-                body["reasoning_effort"] = serde_json::json!(effort);
+            if let Some(effort) = openai_effort_for_mode(&endpoint.model, mode) {
+                set_reasoning_effort(body, uses_responses_api, effort);
             }
         }
         (ReasoningControlKind::XaiReasoningEffort, _) => {
-            let Some(effort) = grok_effort_for_mode(&endpoint.model, mode) else {
-                return;
-            };
-
-            if uses_responses_api {
-                body["reasoning"] = serde_json::json!({ "effort": effort });
-            } else {
-                body["reasoning_effort"] = serde_json::json!(effort);
+            if let Some(effort) = grok_effort_for_mode(&endpoint.model, mode) {
+                set_reasoning_effort(body, uses_responses_api, effort);
             }
         }
     }
 }
 
-pub fn strip_reasoning_controls(body: &mut serde_json::Value) {
+pub fn strip_reasoning_controls(body: &mut Value) {
     if let Some(map) = body.as_object_mut() {
-        map.remove("reasoning");
-        map.remove("reasoning_effort");
-        map.remove("thinking");
-        map.remove("chat_template_kwargs");
-        map.remove("thinking_budget");
-        map.remove("enable_thinking");
-        map.remove("disable_reasoning");
+        for key in [
+            "reasoning",
+            "reasoning_effort",
+            "thinking",
+            "chat_template_kwargs",
+            "thinking_budget",
+            "enable_thinking",
+            "disable_reasoning",
+        ] {
+            map.remove(key);
+        }
     }
 }
 
@@ -1334,18 +1142,18 @@ pub fn models_url(config: &LlmProviderConfig, provider: &str, base_url: Option<&
     if !is_preset(provider) {
         if let Some(cp) = config.custom_providers.iter().find(|p| p.id == provider) {
             let effective_url = base_url.unwrap_or(&cp.base_url);
-            if cp.api_format == ApiFormat::Anthropic {
-                return normalize_anthropic_models_url(effective_url);
-            }
-            return normalize_models_url(Some(effective_url), &cp.base_url);
+            return if cp.api_format == ApiFormat::Anthropic {
+                normalize_anthropic_models_url(effective_url)
+            } else {
+                normalize_models_url(Some(effective_url), &cp.base_url)
+            };
         }
     }
     let (default_base_url, _, _) = default_endpoint_parts(provider);
-    if provider == CUSTOM {
-        normalize_models_url(base_url, default_base_url)
-    } else {
-        normalize_models_url(None, default_base_url)
-    }
+    normalize_models_url(
+        (provider == CUSTOM).then_some(base_url).flatten(),
+        default_base_url,
+    )
 }
 
 fn normalize_anthropic_models_url(base_url: &str) -> String {
@@ -1355,30 +1163,24 @@ fn normalize_anthropic_models_url(base_url: &str) -> String {
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.ends_with("/v1/models") {
-        return trimmed.to_string();
-    }
-    if lower.ends_with("/v1/messages") {
-        return format!(
+        trimmed.to_string()
+    } else if lower.ends_with("/v1/messages") {
+        format!(
             "{}/models",
             trimmed[..trimmed.len() - "/messages".len()].trim_end_matches('/')
-        );
+        )
+    } else if lower.ends_with("/v1") {
+        format!("{trimmed}/models")
+    } else {
+        format!("{trimmed}/v1/models")
     }
-    if lower.ends_with("/v1") {
-        return format!("{trimmed}/models");
-    }
-    format!("{trimmed}/v1/models")
 }
 
 pub fn keyring_user_for_provider(provider: &str) -> String {
-    match provider {
-        OPENAI => "openai-api-key".to_string(),
-        XAI => "xai-api-key".to_string(),
-        DEEPSEEK => "deepseek-api-key".to_string(),
-        SILICONFLOW => "siliconflow-api-key".to_string(),
-        OPENROUTER => "openrouter-api-key".to_string(),
-        CUSTOM => "custom-api-key".to_string(),
-        CEREBRAS => "cerebras-api-key".to_string(),
-        id => format!("custom-{id}-api-key"),
+    if is_preset(provider) {
+        format!("{provider}-api-key")
+    } else {
+        format!("custom-{provider}-api-key")
     }
 }
 
@@ -1405,11 +1207,7 @@ pub fn build_auth_headers(
                     parse(&format!("Bearer {}", token.access_token))?,
                 );
                 if !codex_oauth_service::is_chatgpt_plan_auth(api_key) {
-                    if let Some(account_id) = token
-                        .account_id
-                        .as_deref()
-                        .filter(|value| !value.trim().is_empty())
-                    {
+                    if let Some(account_id) = non_empty_trimmed(token.account_id.as_deref()) {
                         headers.insert("ChatGPT-Account-ID", parse(account_id)?);
                     }
                     headers.insert("originator", parse(codex_oauth_service::ORIGINATOR)?);
@@ -1423,9 +1221,9 @@ pub fn build_auth_headers(
             {
                 return grok_build_oauth_service::grok_cli_request_headers(&token);
             } else {
-                let bearer_api_key = codex_oauth_service::decode_oauth_api_key(api_key)
+                let bearer = codex_oauth_service::decode_oauth_api_key(api_key)
                     .unwrap_or_else(|| api_key.to_string());
-                headers.insert("Authorization", parse(&format!("Bearer {bearer_api_key}"))?);
+                headers.insert("Authorization", parse(&format!("Bearer {bearer}"))?);
             }
             headers.insert("Content-Type", parse("application/json")?);
         }

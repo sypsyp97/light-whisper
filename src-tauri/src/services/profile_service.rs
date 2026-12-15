@@ -322,12 +322,18 @@ pub fn sanitize_app_profile_rules(profile: &mut UserProfile) {
     profile.app_profile_rules = normalized;
 }
 
+fn valid_correction_lengths(orig_len: usize, corrected_len: usize, max_len: usize) -> bool {
+    if orig_len > max_len || corrected_len > max_len || (orig_len == 1 && corrected_len != 1) {
+        return false;
+    }
+    let (longer, shorter) = (orig_len.max(corrected_len), orig_len.min(corrected_len));
+    !(shorter >= 2 && longer > shorter * 3)
+}
+
 fn sanitize_corrections(profile: &mut UserProfile) -> usize {
     let before = profile.correction_patterns.len();
-
-    let mut contradiction_victims: std::collections::HashSet<(String, String)> =
-        std::collections::HashSet::new();
-    for p in profile.correction_patterns.iter() {
+    let mut contradiction_victims = HashSet::new();
+    for p in &profile.correction_patterns {
         let key = (p.original.clone(), p.corrected.clone());
         if contradiction_victims.contains(&key) {
             continue;
@@ -345,39 +351,15 @@ fn sanitize_corrections(profile: &mut UserProfile) -> usize {
             }
         }
     }
-
+    let now = now_secs();
     profile.correction_patterns.retain(|p| {
-        if p.source == CorrectionSource::User {
-            return true;
-        }
-
-        let orig_chars = p.original.chars().count();
-        let corrected_chars = p.corrected.chars().count();
-
-        if orig_chars > 15 || corrected_chars > 15 {
-            return false;
-        }
-
-        if orig_chars == 1 && corrected_chars != 1 {
-            return false;
-        }
-
-        let (longer, shorter) = (
-            orig_chars.max(corrected_chars),
-            orig_chars.min(corrected_chars),
-        );
-        if shorter >= 2 && longer > shorter * 3 {
-            return false;
-        }
-
-        if contradiction_victims.contains(&(p.original.clone(), p.corrected.clone())) {
-            return false;
-        }
-
-        if p.count <= 1 && now_secs().saturating_sub(p.last_seen) > 24 * 60 * 60 {
-            return false;
-        }
-        true
+        p.source == CorrectionSource::User
+            || (valid_correction_lengths(
+                p.original.chars().count(),
+                p.corrected.chars().count(),
+                15,
+            ) && !contradiction_victims.contains(&(p.original.clone(), p.corrected.clone()))
+                && !(p.count <= 1 && now.saturating_sub(p.last_seen) > 24 * 60 * 60))
     });
     before - profile.correction_patterns.len()
 }
@@ -620,30 +602,17 @@ fn upsert_correction(
     source: &CorrectionSource,
     now: u64,
 ) {
-    let orig_len = orig.chars().count();
-    let corrected_len = corrected.chars().count();
-
     if orig.is_empty()
         || corrected.is_empty()
         || orig == corrected
-        || orig_len > MAX_SEGMENT_CHARS
-        || corrected_len > MAX_SEGMENT_CHARS
-    {
-        return;
-    }
-
-    if orig_len == 1 && corrected_len != 1 {
-        return;
-    }
-
-    let (longer, shorter) = (orig_len.max(corrected_len), orig_len.min(corrected_len));
-    if shorter >= 2 && longer > shorter * 3 {
-        return;
-    }
-
-    if patterns
-        .iter()
-        .any(|p| p.original == corrected && p.corrected == orig)
+        || !valid_correction_lengths(
+            orig.chars().count(),
+            corrected.chars().count(),
+            MAX_SEGMENT_CHARS,
+        )
+        || patterns
+            .iter()
+            .any(|p| p.original == corrected && p.corrected == orig)
     {
         return;
     }

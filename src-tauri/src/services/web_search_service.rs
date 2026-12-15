@@ -83,6 +83,27 @@ struct McpContent {
     text: String,
 }
 
+async fn send_search_post(
+    request: reqwest::RequestBuilder,
+    provider_label: &str,
+    http_label: &str,
+) -> Result<reqwest::Response, String> {
+    let resp = request.send().await.map_err(|e| {
+        format!(
+            "{}: {provider_label} 搜索请求失败",
+            search_request_error(&e)
+        )
+    })?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        return Err(format!(
+            "{}: {http_label} 返回 HTTP {status}",
+            search_http_error(status)
+        ));
+    }
+    Ok(resp)
+}
+
 pub async fn exa_search(
     http_client: &reqwest::Client,
     api_key: &str,
@@ -95,43 +116,23 @@ pub async fn exa_search(
         "method": "tools/call",
         "params": {
             "name": "web_search_exa",
-            "arguments": {
-                "query": query,
-                "numResults": max_results,
-                "type": "auto",
-            }
+            "arguments": { "query": query, "numResults": max_results, "type": "auto" }
         }
     });
-
-    let trimmed_api_key = api_key.trim();
+    let trimmed = api_key.trim();
     let mut request = http_client
         .post("https://mcp.exa.ai/mcp")
         .header("Content-Type", "application/json")
         .header("Accept", "application/json, text/event-stream")
         .timeout(SEARCH_TIMEOUT);
-    if !trimmed_api_key.is_empty() {
-        request = request.header("x-api-key", trimmed_api_key);
+    if !trimmed.is_empty() {
+        request = request.header("x-api-key", trimmed);
     }
-
-    let resp = request
-        .json(&body)
-        .send()
-        .await
-        .map_err(|error| format!("{}: Exa 搜索请求失败", search_request_error(&error)))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        return Err(format!(
-            "{}: Exa MCP 返回 HTTP {status}",
-            search_http_error(status)
-        ));
-    }
-
+    let resp = send_search_post(request.json(&body), "Exa", "Exa MCP").await?;
     let raw = resp
         .text()
         .await
-        .map_err(|error| format!("{}: Exa 响应读取失败", search_request_error(&error)))?;
-
+        .map_err(|e| format!("{}: Exa 响应读取失败", search_request_error(&e)))?;
     parse_exa_response(&raw)
 }
 
@@ -139,36 +140,28 @@ fn split_exa_result_blocks(text: &str) -> Vec<&str> {
     let mut blocks = Vec::new();
     let mut start = None;
     let mut offset = 0;
-
     for line in text.split_inclusive('\n') {
-        let line_start = offset;
-        let line_without_newline = line.trim_end_matches(['\r', '\n']);
-        if line_without_newline.starts_with("Title: ") {
-            if let Some(current_start) = start {
-                let block = text[current_start..line_start].trim();
+        let stripped = line.trim_end_matches(['\r', '\n']);
+        if stripped.starts_with("Title: ") {
+            if let Some(s) = start {
+                let block = text[s..offset].trim();
                 if !block.is_empty() {
                     blocks.push(block);
                 }
             }
-            start = Some(line_start);
-        } else if start.is_none() && !line_without_newline.trim().is_empty() {
-            start = Some(line_start);
+            start = Some(offset);
+        } else if start.is_none() && !stripped.trim().is_empty() {
+            start = Some(offset);
         }
         offset += line.len();
     }
-
-    if let Some(current_start) = start {
-        let block = text[current_start..].trim();
+    if let Some(s) = start {
+        let block = text[s..].trim();
         if !block.is_empty() {
             blocks.push(block);
         }
     }
-
     blocks
-}
-
-fn labeled_value<'a>(line: &'a str, label: &str) -> Option<&'a str> {
-    line.strip_prefix(label).map(str::trim)
 }
 
 fn push_content_line(content: &mut String, line: &str) {
@@ -185,40 +178,34 @@ fn push_content_line(content: &mut String, line: &str) {
 }
 
 fn parse_exa_text_block(block: &str) -> SearchResult {
-    let mut title = String::new();
-    let mut url = String::new();
-    let mut content = String::new();
+    fn label<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+        line.strip_prefix(prefix).map(str::trim)
+    }
+    let (mut title, mut url, mut content) = (String::new(), String::new(), String::new());
     let mut published_date = None;
     let mut reading_content = false;
-
     for line in block.lines() {
-        if let Some(val) = labeled_value(line, "Title:") {
+        if let Some(val) = label(line, "Title:") {
             title = val.to_string();
             reading_content = false;
-        } else if let Some(val) = labeled_value(line, "URL:") {
+        } else if let Some(val) = label(line, "URL:") {
             url = val.to_string();
             reading_content = false;
         } else if let Some(val) =
-            labeled_value(line, "Published Date:").or_else(|| labeled_value(line, "Published:"))
+            label(line, "Published Date:").or_else(|| label(line, "Published:"))
         {
             published_date = (!val.is_empty() && val != "N/A").then(|| val.to_string());
             reading_content = false;
-        } else if labeled_value(line, "Author:").is_some() {
+        } else if label(line, "Author:").is_some() {
             reading_content = false;
-        } else if let Some(val) = labeled_value(line, "Text:") {
+        } else if let Some(val) = label(line, "Text:").or_else(|| label(line, "Highlights:")) {
             reading_content = true;
             push_content_line(&mut content, val);
-        } else if let Some(val) = labeled_value(line, "Highlights:") {
-            reading_content = true;
-            push_content_line(&mut content, val);
-        } else if reading_content {
-            push_content_line(&mut content, line);
-        } else if !title.is_empty() && !line.trim().is_empty() {
+        } else if reading_content || (!title.is_empty() && !line.trim().is_empty()) {
             reading_content = true;
             push_content_line(&mut content, line);
         }
     }
-
     SearchResult {
         title,
         url,
@@ -228,18 +215,12 @@ fn parse_exa_text_block(block: &str) -> SearchResult {
 }
 
 fn extract_final_json_data_line(raw: &str) -> Option<&str> {
-    if !raw.contains("data:") {
-        return None;
-    }
-
-    raw.lines()
-        .rev()
-        .filter_map(|line| line.strip_prefix("data:").map(str::trim))
-        .find(|data| {
-            !data.is_empty()
-                && *data != "[DONE]"
-                && (data.starts_with('{') || data.starts_with('['))
-        })
+    raw.contains("data:").then(|| {
+        raw.lines()
+            .rev()
+            .filter_map(|l| l.strip_prefix("data:").map(str::trim))
+            .find(|d| !d.is_empty() && *d != "[DONE]" && (d.starts_with('{') || d.starts_with('[')))
+    })?
 }
 
 #[derive(Deserialize)]
@@ -266,35 +247,19 @@ pub async fn tavily_search(
     query: &str,
     max_results: u8,
 ) -> Result<Vec<SearchResult>, String> {
-    let body = serde_json::json!({
-        "query": query,
-        "max_results": max_results,
-        "include_answer": false,
-    });
-
-    let resp = http_client
+    let body =
+        serde_json::json!({ "query": query, "max_results": max_results, "include_answer": false });
+    let req = http_client
         .post("https://api.tavily.com/search")
         .header("Content-Type", "application/json")
         .header("Authorization", format!("Bearer {api_key}"))
         .timeout(SEARCH_TIMEOUT)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|error| format!("{}: Tavily 搜索请求失败", search_request_error(&error)))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        return Err(format!(
-            "{}: Tavily API 返回 HTTP {status}",
-            search_http_error(status)
-        ));
-    }
-
-    let parsed: TavilyResponse = resp
+        .json(&body);
+    let parsed: TavilyResponse = send_search_post(req, "Tavily", "Tavily API")
+        .await?
         .json()
         .await
-        .map_err(|error| format!("{}: Tavily 响应解析失败", search_response_error(&error)))?;
-
+        .map_err(|e| format!("{}: Tavily 响应解析失败", search_response_error(&e)))?;
     Ok(parsed
         .results
         .into_iter()
@@ -308,7 +273,6 @@ pub async fn tavily_search(
 }
 
 const KEENABLE_SEARCH_URL: &str = "https://api.keenable.ai/v1/search";
-// Keyless calls go to the IP-rate-limited public endpoint and name the app.
 const KEENABLE_PUBLIC_SEARCH_URL: &str = "https://api.keenable.ai/v1/search/public";
 const KEENABLE_APP_TITLE: &str = "Light-Whisper";
 
@@ -341,10 +305,7 @@ fn keenable_endpoint(api_key: &str) -> &'static str {
 }
 
 fn keenable_request_body(query: &str, max_results: u8) -> serde_json::Value {
-    serde_json::json!({
-        "query": query,
-        "max_results": max_results,
-    })
+    serde_json::json!({ "query": query, "max_results": max_results })
 }
 
 fn parse_keenable_response(parsed: KeenableResponse) -> Vec<SearchResult> {
@@ -364,44 +325,31 @@ fn parse_keenable_response(parsed: KeenableResponse) -> Vec<SearchResult> {
         .collect()
 }
 
-/// Keenable web search. Works without an API key through the public,
-/// rate-limited endpoint; an optional key uses the keyed endpoint and quota.
 pub async fn keenable_search(
     http_client: &reqwest::Client,
     api_key: &str,
     query: &str,
     max_results: u8,
 ) -> Result<Vec<SearchResult>, String> {
-    let trimmed_api_key = api_key.trim();
-    let mut request = http_client
-        .post(keenable_endpoint(trimmed_api_key))
+    let trimmed = api_key.trim();
+    let mut req = http_client
+        .post(keenable_endpoint(trimmed))
         .header("Content-Type", "application/json")
         .timeout(SEARCH_TIMEOUT);
-    request = if trimmed_api_key.is_empty() {
-        request.header("X-Keenable-Title", KEENABLE_APP_TITLE)
+    req = if trimmed.is_empty() {
+        req.header("X-Keenable-Title", KEENABLE_APP_TITLE)
     } else {
-        request.header("X-API-Key", trimmed_api_key)
+        req.header("X-API-Key", trimmed)
     };
-
-    let resp = request
-        .json(&keenable_request_body(query, max_results))
-        .send()
-        .await
-        .map_err(|error| format!("{}: Keenable 搜索请求失败", search_request_error(&error)))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        return Err(format!(
-            "{}: Keenable API 返回 HTTP {status}",
-            search_http_error(status)
-        ));
-    }
-
-    let parsed: KeenableResponse = resp
-        .json()
-        .await
-        .map_err(|error| format!("{}: Keenable 响应解析失败", search_response_error(&error)))?;
-
+    let parsed: KeenableResponse = send_search_post(
+        req.json(&keenable_request_body(query, max_results)),
+        "Keenable",
+        "Keenable API",
+    )
+    .await?
+    .json()
+    .await
+    .map_err(|e| format!("{}: Keenable 响应解析失败", search_response_error(&e)))?;
     Ok(parse_keenable_response(parsed))
 }
 
@@ -419,58 +367,54 @@ fn google_error_payload_description(value: &serde_json::Value) -> Option<String>
     if let Some(error) = value.get("error") {
         let code = error
             .get("code")
-            .map(serde_json::Value::to_string)
-            .unwrap_or_else(|| "unknown".to_string());
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "unknown".into());
         let status = error
             .get("status")
-            .and_then(serde_json::Value::as_str)
+            .and_then(|v| v.as_str())
             .unwrap_or("UNKNOWN");
         let message = error
             .get("message")
-            .and_then(serde_json::Value::as_str)
+            .and_then(|v| v.as_str())
             .unwrap_or("Google API error");
         let reasons = error
             .get("details")
-            .and_then(serde_json::Value::as_array)
+            .and_then(|v| v.as_array())
             .into_iter()
             .flatten()
             .map(|detail| {
                 let reason = detail
                     .get("reason")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(|v| v.as_str())
                     .unwrap_or("UNKNOWN");
-                let metadata = detail
+                let meta = detail
                     .get("metadata")
-                    .and_then(serde_json::Value::as_object)
-                    .map(|metadata| {
-                        metadata
-                            .iter()
-                            .map(|(key, value)| {
+                    .and_then(|v| v.as_object())
+                    .map(|m| {
+                        m.iter()
+                            .map(|(k, v)| {
                                 format!(
-                                    "{key}={}",
-                                    value
-                                        .as_str()
+                                    "{k}={}",
+                                    v.as_str()
                                         .map(str::to_string)
-                                        .unwrap_or_else(|| value.to_string())
+                                        .unwrap_or_else(|| v.to_string())
                                 )
                             })
                             .collect::<Vec<_>>()
                             .join(",")
                     })
-                    .filter(|metadata| !metadata.is_empty());
-                metadata
-                    .map(|metadata| format!("{reason}({metadata})"))
-                    .unwrap_or_else(|| reason.to_string())
+                    .filter(|m| !m.is_empty());
+                meta.map_or_else(|| reason.to_string(), |m| format!("{reason}({m})"))
             })
             .collect::<Vec<_>>()
             .join(", ");
+        let suffix = if reasons.is_empty() {
+            String::new()
+        } else {
+            format!(", reason={reasons}")
+        };
         return Some(format!(
-            "code={code}, status={status}, message={message}{}",
-            if reasons.is_empty() {
-                String::new()
-            } else {
-                format!(", reason={reasons}")
-            }
+            "code={code}, status={status}, message={message}{suffix}"
         ));
     }
 
@@ -480,24 +424,22 @@ fn google_error_payload_description(value: &serde_json::Value) -> Option<String>
     let reason = feedback
         .get("blockReason")
         .or_else(|| feedback.get("block_reason"))
-        .and_then(serde_json::Value::as_str)
+        .and_then(|v| v.as_str())
         .unwrap_or("UNKNOWN");
     let ratings = feedback
         .get("safetyRatings")
         .or_else(|| feedback.get("safety_ratings"))
-        .and_then(serde_json::Value::as_array)
+        .and_then(|v| v.as_array())
         .into_iter()
         .flatten()
-        .map(|rating| {
+        .map(|r| {
             format!(
                 "{}:{}",
-                rating
-                    .get("category")
-                    .and_then(serde_json::Value::as_str)
+                r.get("category")
+                    .and_then(|v| v.as_str())
                     .unwrap_or("UNKNOWN"),
-                rating
-                    .get("probability")
-                    .and_then(serde_json::Value::as_str)
+                r.get("probability")
+                    .and_then(|v| v.as_str())
                     .unwrap_or("UNKNOWN")
             )
         })
@@ -506,85 +448,106 @@ fn google_error_payload_description(value: &serde_json::Value) -> Option<String>
     Some(format!("blocked={reason}, safety={ratings}"))
 }
 
+fn build_google_grounded_results(
+    sources: Vec<(String, String)>,
+    answer: String,
+    search_entry_point_html: String,
+    max_results: u8,
+) -> GoogleGroundedSearch {
+    let limit = usize::from(max_results.clamp(1, 10));
+    let results = sources
+        .into_iter()
+        .take(limit)
+        .enumerate()
+        .map(|(i, (title, url))| SearchResult {
+            title,
+            url,
+            content: if i == 0 {
+                answer.clone()
+            } else {
+                String::new()
+            },
+            published_date: None,
+        })
+        .collect();
+    GoogleGroundedSearch {
+        results,
+        search_entry_point_html,
+    }
+}
+
 fn parse_google_interaction_response(
     value: &serde_json::Value,
     max_results: u8,
 ) -> Result<GoogleGroundedSearch, String> {
     let steps = value
         .get("steps")
-        .and_then(serde_json::Value::as_array)
+        .and_then(|v| v.as_array())
         .ok_or_else(|| "Google Search Interactions 响应缺少 steps".to_string())?;
     let mut answer_parts = Vec::new();
     let mut sources = Vec::new();
     let mut search_entry_point_html = None;
     let mut seen = HashSet::new();
-
     for step in steps {
-        match step.get("type").and_then(serde_json::Value::as_str) {
-            Some("google_search_result") => {
-                if search_entry_point_html.is_none() {
-                    search_entry_point_html = step
-                        .get("result")
-                        .and_then(serde_json::Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|result| {
-                            result
-                                .get("search_suggestions")
-                                .or_else(|| result.get("searchSuggestions"))
-                                .and_then(serde_json::Value::as_str)
-                        })
-                        .map(str::trim)
-                        .find(|html| !html.is_empty() && html.len() <= 64_000)
-                        .map(str::to_string);
-                }
+        match step.get("type").and_then(|v| v.as_str()) {
+            Some("google_search_result") if search_entry_point_html.is_none() => {
+                search_entry_point_html = step
+                    .get("result")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| {
+                        r.get("search_suggestions")
+                            .or_else(|| r.get("searchSuggestions"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .map(str::trim)
+                    .find(|h| !h.is_empty() && h.len() <= 64_000)
+                    .map(str::to_string);
             }
             Some("model_output") => {
                 for block in step
                     .get("content")
-                    .and_then(serde_json::Value::as_array)
+                    .and_then(|v| v.as_array())
                     .into_iter()
                     .flatten()
                 {
-                    if block.get("type").and_then(serde_json::Value::as_str) != Some("text") {
+                    if block.get("type").and_then(|v| v.as_str()) != Some("text") {
                         continue;
                     }
-                    if let Some(text) = block
+                    if let Some(t) = block
                         .get("text")
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(|v| v.as_str())
                         .map(str::trim)
-                        .filter(|text| !text.is_empty())
+                        .filter(|t| !t.is_empty())
                     {
-                        answer_parts.push(text);
+                        answer_parts.push(t);
                     }
-                    for annotation in block
+                    for ann in block
                         .get("annotations")
-                        .and_then(serde_json::Value::as_array)
+                        .and_then(|v| v.as_array())
                         .into_iter()
                         .flatten()
                     {
-                        if annotation.get("type").and_then(serde_json::Value::as_str)
-                            != Some("url_citation")
-                        {
+                        if ann.get("type").and_then(|v| v.as_str()) != Some("url_citation") {
                             continue;
                         }
-                        let Some(url) = annotation
+                        let Some(url) = ann
                             .get("url")
-                            .and_then(serde_json::Value::as_str)
+                            .and_then(|v| v.as_str())
                             .map(str::trim)
-                            .filter(|url| url.starts_with("https://"))
+                            .filter(|u| u.starts_with("https://"))
                         else {
                             continue;
                         };
-                        let key = url.trim_end_matches('/').to_ascii_lowercase();
-                        if !seen.insert(key) {
+                        if !seen.insert(url.trim_end_matches('/').to_ascii_lowercase()) {
                             continue;
                         }
-                        let title = annotation
+                        let title = ann
                             .get("title")
-                            .and_then(serde_json::Value::as_str)
+                            .and_then(|v| v.as_str())
                             .map(str::trim)
-                            .filter(|title| !title.is_empty())
+                            .filter(|t| !t.is_empty())
                             .unwrap_or("Google Search source");
                         sources.push((title.to_string(), url.to_string()));
                     }
@@ -593,37 +556,21 @@ fn parse_google_interaction_response(
             _ => {}
         }
     }
-
     let answer = answer_parts.join("\n");
     if answer.is_empty() {
         return Err("Google Search Interactions 未返回可用摘要".to_string());
     }
-    let search_entry_point_html = search_entry_point_html
+    let html = search_entry_point_html
         .ok_or_else(|| "Google Search Interactions 未返回必需的搜索入口".to_string())?;
     if sources.is_empty() {
         return Err("Google Search Interactions 未返回有效 HTTPS 引用".to_string());
     }
-
-    let limit = usize::from(max_results.clamp(1, 10));
-    let results = sources
-        .into_iter()
-        .take(limit)
-        .enumerate()
-        .map(|(index, (title, url))| SearchResult {
-            title,
-            url,
-            content: if index == 0 {
-                answer.clone()
-            } else {
-                String::new()
-            },
-            published_date: None,
-        })
-        .collect();
-    Ok(GoogleGroundedSearch {
-        results,
-        search_entry_point_html,
-    })
+    Ok(build_google_grounded_results(
+        sources,
+        answer,
+        html,
+        max_results,
+    ))
 }
 
 fn parse_google_grounding_response(
@@ -636,131 +583,103 @@ fn parse_google_grounding_response(
     if value.get("steps").is_some() {
         return parse_google_interaction_response(value, max_results);
     }
-
     let candidate = value
         .get("candidates")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|candidates| candidates.first())
+        .and_then(|v| v.as_array())
+        .and_then(|c| c.first())
         .ok_or_else(|| "Google Search Grounding 未返回候选结果".to_string())?;
-
     let answer = candidate
         .pointer("/content/parts")
-        .and_then(serde_json::Value::as_array)
+        .and_then(|v| v.as_array())
         .into_iter()
         .flatten()
-        .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
+        .filter_map(|p| p.get("text").and_then(|v| v.as_str()))
         .map(str::trim)
-        .filter(|text| !text.is_empty())
+        .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
     if answer.is_empty() {
         return Err("Google Search Grounding 未返回可用摘要".to_string());
     }
-
     let metadata = candidate
         .get("groundingMetadata")
         .or_else(|| candidate.get("grounding_metadata"))
         .ok_or_else(|| "Google Search Grounding 未返回来源元数据".to_string())?;
-    let search_entry_point_html = metadata
+    let html = metadata
         .get("searchEntryPoint")
         .or_else(|| metadata.get("search_entry_point"))
-        .and_then(|entry| {
-            entry
-                .get("renderedContent")
-                .or_else(|| entry.get("rendered_content"))
+        .and_then(|e| {
+            e.get("renderedContent")
+                .or_else(|| e.get("rendered_content"))
         })
-        .and_then(serde_json::Value::as_str)
+        .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|html| !html.is_empty() && html.len() <= 64_000)
+        .filter(|h| !h.is_empty() && h.len() <= 64_000)
         .ok_or_else(|| "Google Search Grounding 未返回必需的搜索入口".to_string())?
         .to_string();
     let chunks = metadata
         .get("groundingChunks")
         .or_else(|| metadata.get("grounding_chunks"))
-        .and_then(serde_json::Value::as_array)
+        .and_then(|v| v.as_array())
         .ok_or_else(|| "Google Search Grounding 未返回来源".to_string())?;
-
-    let mut results = Vec::new();
     let mut seen = HashSet::new();
-    let limit = usize::from(max_results.clamp(1, 10));
-    for chunk in chunks {
-        let Some(web) = chunk.get("web") else {
-            continue;
-        };
-        let Some(url) = web.get("uri").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let url = url.trim();
-        if !url.starts_with("https://") || !seen.insert(url.trim_end_matches('/').to_string()) {
-            continue;
-        }
-        let title = web
-            .get("title")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|title| !title.is_empty())
-            .unwrap_or("Google Search source")
-            .to_string();
-        results.push(SearchResult {
-            title,
-            url: url.to_string(),
-
-            content: if results.is_empty() {
-                answer.clone()
-            } else {
-                String::new()
-            },
-            published_date: None,
-        });
-        if results.len() >= limit {
-            break;
-        }
-    }
-
-    if results.is_empty() {
+    let sources: Vec<_> = chunks
+        .iter()
+        .filter_map(|c| c.get("web"))
+        .filter_map(|web| {
+            let url = web.get("uri")?.as_str()?.trim();
+            (url.starts_with("https://") && seen.insert(url.trim_end_matches('/').to_string()))
+                .then(|| {
+                    let title = web
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or("Google Search source");
+                    (title.to_string(), url.to_string())
+                })
+        })
+        .collect();
+    if sources.is_empty() {
         return Err("Google Search Grounding 未返回有效 HTTPS 来源".to_string());
     }
-    Ok(GoogleGroundedSearch {
-        results,
-        search_entry_point_html,
-    })
+    Ok(build_google_grounded_results(
+        sources,
+        answer,
+        html,
+        max_results,
+    ))
 }
 
 fn google_grounding_response_diagnostics(value: &serde_json::Value) -> String {
-    if let Some(steps) = value.get("steps").and_then(serde_json::Value::as_array) {
+    if let Some(steps) = value.get("steps").and_then(|v| v.as_array()) {
         let step_types = steps
             .iter()
-            .filter_map(|step| step.get("type").and_then(serde_json::Value::as_str))
+            .filter_map(|s| s.get("type").and_then(|v| v.as_str()))
             .collect::<Vec<_>>()
             .join(",");
         let status = value
             .get("status")
-            .and_then(serde_json::Value::as_str)
+            .and_then(|v| v.as_str())
             .unwrap_or("missing");
         return format!(
             "api=interactions, status={status}, step_count={}, step_types=[{step_types}]",
             steps.len()
         );
     }
-
-    let candidates = value
-        .get("candidates")
-        .and_then(serde_json::Value::as_array);
-    let candidate = candidates.and_then(|items| items.first());
-    let finish_reason = candidate
-        .and_then(|item| {
-            item.get("finishReason")
-                .or_else(|| item.get("finish_reason"))
-        })
-        .and_then(serde_json::Value::as_str)
+    let candidates = value.get("candidates").and_then(|v| v.as_array());
+    let finish_reason = candidates
+        .and_then(|c| c.first())
+        .and_then(|i| i.get("finishReason").or_else(|| i.get("finish_reason")))
+        .and_then(|v| v.as_str())
         .unwrap_or("missing");
-    let prompt_block_reason = value
+    let block = value
         .pointer("/promptFeedback/blockReason")
         .or_else(|| value.pointer("/prompt_feedback/block_reason"))
-        .and_then(serde_json::Value::as_str)
+        .and_then(|v| v.as_str())
         .unwrap_or("none");
     format!(
-        "api=generateContent, candidate_count={}, finish_reason={finish_reason}, prompt_block_reason={prompt_block_reason}",
+        "api=generateContent, candidate_count={}, finish_reason={finish_reason}, prompt_block_reason={block}",
         candidates.map_or(0, Vec::len)
     )
 }
@@ -774,8 +693,7 @@ pub async fn google_grounded_search(
     let endpoint = "https://generativelanguage.googleapis.com/v1beta/interactions";
     let started = Instant::now();
     log::info!(
-        "Google Search Grounding 请求开始: model={}, API=v1beta/interactions, query_chars={}, max_results={}",
-        GOOGLE_GROUNDING_MODEL,
+        "Google Search Grounding 请求开始: model={GOOGLE_GROUNDING_MODEL}, API=v1beta/interactions, query_chars={}, max_results={}",
         query.chars().count(),
         max_results.clamp(1, 10)
     );
@@ -787,24 +705,19 @@ pub async fn google_grounded_search(
         .json(&google_grounding_request(query))
         .send()
         .await
-        .map_err(|error| {
-            format!(
-                "{}: Google Search Grounding 请求失败 (model={GOOGLE_GROUNDING_MODEL}, API=v1beta/interactions)",
-                search_request_error(&error)
-            )
-        })?;
+        .map_err(|e| format!("{}: Google Search Grounding 请求失败 (model={GOOGLE_GROUNDING_MODEL}, API=v1beta/interactions)", search_request_error(&e)))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.map_err(|error| {
+        let body = resp.text().await.map_err(|e| {
             format!(
                 "{}: Google Search Grounding 响应读取失败",
-                search_request_error(&error)
+                search_request_error(&e)
             )
         })?;
         let detail = serde_json::from_str::<serde_json::Value>(&body)
             .ok()
-            .and_then(|value| google_error_payload_description(&value))
+            .and_then(|v| google_error_payload_description(&v))
             .unwrap_or_else(|| format!("response_body_bytes={}", body.len()));
         let detail = redact_search_secret(&detail, api_key);
         return Err(format!(
@@ -815,19 +728,16 @@ pub async fn google_grounded_search(
         ));
     }
 
-    let value: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|error| {
-            format!(
-                "{}: Google Search Grounding 响应解析失败 (model={GOOGLE_GROUNDING_MODEL}, API=v1beta/interactions)",
-                search_response_error(&error)
-            )
-        })?;
-    let diagnostics = google_grounding_response_diagnostics(&value);
-    parse_google_grounding_response(&value, max_results).map_err(|error| {
+    let value: serde_json::Value = resp.json().await.map_err(|e| {
         format!(
-            "{error} ({}ms, model={GOOGLE_GROUNDING_MODEL}, {diagnostics})",
+            "{}: Google Search Grounding 响应解析失败 (model={GOOGLE_GROUNDING_MODEL}, API=v1beta/interactions)",
+            search_response_error(&e)
+        )
+    })?;
+    let diagnostics = google_grounding_response_diagnostics(&value);
+    parse_google_grounding_response(&value, max_results).map_err(|e| {
+        format!(
+            "{e} ({}ms, model={GOOGLE_GROUNDING_MODEL}, {diagnostics})",
             started.elapsed().as_millis()
         )
     })

@@ -1,15 +1,10 @@
 import type { OpenaiAuthMode } from "@/types";
 
 export interface FastModeToggleGate {
-
   scope: "polish" | "assistant";
-
   loggedIn: boolean;
-
   authMode: OpenaiAuthMode;
-
   llmProvider: string;
-
   effectiveAssistantProvider: string;
 }
 
@@ -64,120 +59,45 @@ export interface AssistantModelForPolishProviderChangeInput {
   assistantDefaultModel: string;
 }
 
-export function resolveEffectiveAssistantProvider(gate: EffectiveAssistantProviderGate): string {
-  const assistantProvider = gate.assistantProvider?.trim();
+const hasProvider = (provider: string | undefined, available?: readonly string[]) =>
+  Boolean(provider && (!available || available.includes(provider)));
 
-  if (gate.assistantUseSeparateModel && assistantProvider) {
-    if (!gate.availableProviders || gate.availableProviders.includes(assistantProvider)) {
-      return assistantProvider;
-    }
-  }
+export const resolveEffectiveAssistantProvider = (gate: EffectiveAssistantProviderGate): string => {
+  const provider = gate.assistantProvider?.trim();
+  return gate.assistantUseSeparateModel && hasProvider(provider, gate.availableProviders) ? provider! : gate.llmProvider;
+};
 
-  return gate.llmProvider;
-}
+export const resolveAssistantProviderToPersist = (input: AssistantProviderPersistInput): string | null => {
+  const provider = input.assistantProvider?.trim();
+  return input.assistantUseSeparateModel && hasProvider(provider, input.availableProviders) ? provider! : null;
+};
 
-export function resolveAssistantProviderToPersist(
-  input: AssistantProviderPersistInput,
-): string | null {
-  const assistantProvider = input.assistantProvider?.trim();
-  if (!input.assistantUseSeparateModel || !assistantProvider) {
-    return null;
-  }
-  if (input.availableProviders && !input.availableProviders.includes(assistantProvider)) {
-    return null;
-  }
-  return assistantProvider;
-}
+export const resolveAssistantModelState = (input: AssistantModelStateInput): string =>
+  (input.assistantUseSeparateModel ? input.savedAssistantModel?.trim() : input.polishModel.trim()) || input.assistantDefaultModel;
 
-export function resolveAssistantModelState(input: AssistantModelStateInput): string {
-  if (!input.assistantUseSeparateModel) {
-    return input.polishModel.trim() || input.assistantDefaultModel;
-  }
+export const resolveAssistantModelForProviderChange = (input: AssistantProviderChangeModelInput): string =>
+  input.nextAssistantProvider === input.polishProvider ? (input.polishModel.trim() || input.nextProviderDefaultModel) : input.nextProviderDefaultModel;
 
-  return input.savedAssistantModel?.trim() || input.assistantDefaultModel;
-}
-
-export function resolveAssistantModelForProviderChange(
-  input: AssistantProviderChangeModelInput,
-): string {
-  if (input.nextAssistantProvider === input.polishProvider) {
-    return input.polishModel.trim() || input.nextProviderDefaultModel;
-  }
-
-  return input.nextProviderDefaultModel;
-}
-
-export function resolveAssistantModelToggleState(
-  input: AssistantModelToggleStateInput,
-): AssistantModelToggleState {
-  const assistantProvider = input.assistantProvider?.trim();
-  const canReuseExplicitProvider = Boolean(
-    input.enabled
-    && input.previousAssistantUseSeparateModel
-    && assistantProvider
-    && (!input.availableProviders || input.availableProviders.includes(assistantProvider)),
-  );
-  const assistantProviderToPersist = canReuseExplicitProvider ? assistantProvider ?? null : null;
-  const assistantModel = canReuseExplicitProvider
-    ? resolveAssistantModelState({
-      assistantUseSeparateModel: true,
-      savedAssistantModel: input.savedAssistantModel,
-      polishModel: input.polishModel,
-      assistantDefaultModel: input.assistantDefaultModel,
-    })
-    : resolveAssistantModelState({
-      assistantUseSeparateModel: false,
-      savedAssistantModel: input.savedAssistantModel,
-      polishModel: input.polishModel,
-      assistantDefaultModel: input.assistantDefaultModel,
-    });
-
+export function resolveAssistantModelToggleState(input: AssistantModelToggleStateInput): AssistantModelToggleState {
+  const provider = input.assistantProvider?.trim();
+  const reuse = Boolean(input.enabled && input.previousAssistantUseSeparateModel && hasProvider(provider, input.availableProviders));
+  const assistantProviderToPersist = reuse ? provider ?? null : null;
   return {
-    assistantModel,
+    assistantModel: resolveAssistantModelState({
+      assistantUseSeparateModel: reuse,
+      savedAssistantModel: input.savedAssistantModel,
+      polishModel: input.polishModel,
+      assistantDefaultModel: input.assistantDefaultModel,
+    }),
     assistantProviderState: assistantProviderToPersist ?? "",
     assistantProviderToPersist,
   };
 }
 
-export function resolveAssistantModelForPolishProviderChange(
-  input: AssistantModelForPolishProviderChangeInput,
-): string {
-  if (!input.assistantUseSeparateModel) {
-    return input.nextPolishModel;
-  }
+export const resolveAssistantModelForPolishProviderChange = (input: AssistantModelForPolishProviderChangeInput): string =>
+  !input.assistantUseSeparateModel || !input.assistantProviderToPersist
+    ? input.nextPolishModel
+    : input.savedAssistantModel?.trim() || input.assistantDefaultModel;
 
-  if (!input.assistantProviderToPersist) {
-    return input.nextPolishModel;
-  }
-
-  return input.savedAssistantModel?.trim() || input.assistantDefaultModel;
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-export function shouldShowFastModeToggle(gate: FastModeToggleGate): boolean {
-  const { scope, loggedIn, authMode, llmProvider, effectiveAssistantProvider } = gate;
-
-  if (!loggedIn) return false;
-  if (authMode !== "oauth") return false;
-
-  if (scope === "polish") {
-    return llmProvider === "openai";
-  }
-
-
-  return effectiveAssistantProvider === "openai" && llmProvider !== "openai";
-}
+export const shouldShowFastModeToggle = ({ scope, loggedIn, authMode, llmProvider, effectiveAssistantProvider }: FastModeToggleGate): boolean =>
+  loggedIn && authMode === "oauth" && (scope === "polish" ? llmProvider === "openai" : effectiveAssistantProvider === "openai" && llmProvider !== "openai");

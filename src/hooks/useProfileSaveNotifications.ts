@@ -15,20 +15,17 @@ export function useProfileSaveNotifications(): void {
 
     const showError = () => {
       toast.error(i18n.t("toast.profileSaveFailed"), {
-        id: SAVE_ERROR_TOAST,
-        duration: Infinity,
-        dismissible: false,
+        id: SAVE_ERROR_TOAST, duration: Infinity, dismissible: false,
         action: {
           label: i18n.t("common.retry"),
           onClick: (event) => {
-
             event.preventDefault();
             if (disposed || retrying) return;
             retrying = true;
             const retryRevision = revision;
-            return retryProfileSave().catch(() => {
-              if (!disposed && revision === retryRevision) showError();
-            }).finally(() => { retrying = false; });
+            return retryProfileSave()
+              .catch(() => { if (!disposed && revision === retryRevision) showError(); })
+              .finally(() => { retrying = false; });
           },
         },
       });
@@ -42,28 +39,14 @@ export function useProfileSaveNotifications(): void {
 
     void (async () => {
       try {
-        const stop = await listen<ProfileSaveStatus>("profile-save-status", ({ payload }) => {
-          applyStatus(payload);
-        });
-        if (disposed) {
-          stop();
-          return;
-        }
+        const stop = await listen<ProfileSaveStatus>("profile-save-status", ({ payload }) => applyStatus(payload));
+        if (disposed) { stop(); return; }
         unlisten = stop;
-      } catch (error) {
-        console.error("Profile save status subscription failed:", error);
-      }
+      } catch (error) { console.error("Profile save status subscription failed:", error); }
       if (disposed) return;
-      try {
-        applyStatus(await getProfileSaveStatus());
-      } catch (error) {
-        if (!disposed) console.error("Profile save status unavailable:", error);
-      }
+      try { applyStatus(await getProfileSaveStatus()); }
+      catch (error) { if (!disposed) console.error("Profile save status unavailable:", error); }
     })();
-    return () => {
-      disposed = true;
-      unlisten?.();
-      toast.dismiss(SAVE_ERROR_TOAST);
-    };
+    return () => { disposed = true; unlisten?.(); toast.dismiss(SAVE_ERROR_TOAST); };
   }, []);
 }

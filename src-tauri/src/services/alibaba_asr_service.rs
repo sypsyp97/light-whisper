@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde_json::Value;
 
 use crate::services::funasr_service::TranscriptionResult;
 use crate::state::AppState;
@@ -7,11 +7,37 @@ use crate::utils::{paths, AppError};
 const ASR_PATH: &str = "/api/v1/services/aigc/multimodal-generation/generation";
 const OMNI_CHAT_PATH: &str = "/compatible-mode/v1/chat/completions";
 const REQUEST_TIMEOUT_SECS: u64 = 60;
-
 const MAX_BASE64_AUDIO_BYTES: usize = 10 * 1024 * 1024;
 
 fn exceeds_dashscope_limit(raw_len: usize) -> bool {
     raw_len.saturating_mul(4) / 3 > MAX_BASE64_AUDIO_BYTES
+}
+
+fn asr_result(text: String, error: Option<String>) -> TranscriptionResult {
+    TranscriptionResult {
+        text,
+        duration: None,
+        success: error.is_none(),
+        error,
+        language: None,
+    }
+}
+
+fn extract_content_text(content: Option<&Value>, allow_empty_list_item: bool) -> Option<String> {
+    let content = content?;
+    if let Some(s) = content.as_str() {
+        return Some(s.to_string());
+    }
+    let items: Vec<&str> = content
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.get("text")?.as_str())
+        .collect();
+    if items.is_empty() || (!allow_empty_list_item && items.iter().all(|s| s.is_empty())) {
+        None
+    } else {
+        Some(items.concat())
+    }
 }
 
 pub async fn transcribe(
@@ -40,14 +66,10 @@ pub async fn transcribe(
             audio_wav.len() / 1024 / 1024
         )));
     }
-
     log::info!(
-        "DashScope ASR 请求: model={}, region={}, 音频 {} KB",
-        model,
-        region,
-        audio_wav.len() / 1024,
+        "DashScope ASR 请求: model={model}, region={region}, 音频 {} KB",
+        audio_wav.len() / 1024
     );
-
     if paths::alibaba_model_uses_omni_chat(&model) {
         transcribe_via_omni_chat(state, &base, &model, &api_key, audio_wav).await
     } else {
@@ -56,8 +78,7 @@ pub async fn transcribe(
 }
 
 fn b64(bytes: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(bytes)
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
 }
 
 pub(crate) async fn transcribe_via_dashscope_asr(
@@ -68,35 +89,22 @@ pub(crate) async fn transcribe_via_dashscope_asr(
     audio_wav: Vec<u8>,
 ) -> Result<TranscriptionResult, AppError> {
     let data_url = format!("data:audio/wav;base64,{}", b64(&audio_wav));
-
     let body = if model.starts_with("qwen-audio-3.")
         && model.contains("-asr-flash")
         && !model.contains("-filetrans")
     {
         serde_json::json!({
             "model": model,
-            "input": {"messages": [{
-                "role": "user",
-                "content": [{"type": "input_audio", "input_audio": {"data": data_url}}]
-            }]},
-
+            "input": {"messages": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": data_url}}]}]},
             "parameters": {"format": "wav"}
         })
     } else {
         serde_json::json!({
             "model": model,
-            "input": {
-                "messages": [
-                    {"role": "system", "content": [{"text": ""}]},
-                    {"role": "user", "content": [{"audio": data_url}]}
-                ]
-            },
-            "parameters": {
-                "asr_options": {"enable_itn": true}
-            }
+            "input": {"messages": [{"role": "system", "content": [{"text": ""}]}, {"role": "user", "content": [{"audio": data_url}]}]},
+            "parameters": {"asr_options": {"enable_itn": true}}
         })
     };
-
     let url = format!("{}{}", base, ASR_PATH);
     let resp = state
         .http_client
@@ -108,92 +116,55 @@ pub(crate) async fn transcribe_via_dashscope_asr(
         .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|e| AppError::Asr(format!("DashScope ASR 请求失败: {}", e)))?;
-
+        .map_err(|e| AppError::Asr(format!("DashScope ASR 请求失败: {e}")))?;
     let status = resp.status();
     let text = resp
         .text()
         .await
-        .map_err(|e| AppError::Asr(format!("读取 DashScope ASR 响应失败: {}", e)))?;
-
+        .map_err(|e| AppError::Asr(format!("读取 DashScope ASR 响应失败: {e}")))?;
     if !status.is_success() {
         return Err(AppError::Asr(format!(
-            "DashScope ASR HTTP {}: {}",
-            status, text
+            "DashScope ASR HTTP {status}: {text}"
         )));
     }
-
-    let parsed: DashScopeAsrResponse = serde_json::from_str(&text)
-        .map_err(|e| AppError::Asr(format!("解析 DashScope ASR 响应失败: {}", e)))?;
-
-    if let Some(code) = parsed.code.as_deref() {
-        if !code.is_empty() && code != "Success" {
-            return Ok(TranscriptionResult {
-                text: String::new(),
-                duration: None,
-                success: false,
-                error: Some(
-                    parsed
-                        .message
-                        .unwrap_or_else(|| format!("DashScope ASR 错误: {}", code)),
-                ),
-                language: None,
-            });
-        }
-    }
-
-    if parsed
-        .output
-        .as_ref()
-        .and_then(|output| output.choices.as_ref())
-        .is_some_and(|choices| {
-            choices.iter().any(|choice| {
-                choice
-                    .finish_reason
-                    .as_deref()
-                    .is_some_and(|reason| reason != "stop")
-            })
-        })
+    let parsed: Value = serde_json::from_str(&text)
+        .map_err(|e| AppError::Asr(format!("解析 DashScope ASR 响应失败: {e}")))?;
+    if let Some(code) = parsed["code"]
+        .as_str()
+        .filter(|c| !c.is_empty() && *c != "Success")
     {
+        let msg = parsed["message"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("DashScope ASR 错误: {code}"));
+        return Ok(asr_result(String::new(), Some(msg)));
+    }
+    if parsed["output"]["choices"].as_array().is_some_and(|cs| {
+        cs.iter()
+            .any(|c| c["finish_reason"].as_str().is_some_and(|r| r != "stop"))
+    }) {
         return Err(AppError::Asr("DashScope ASR 转写未正常完成，请重试".into()));
     }
-
-    let text_out = parsed
-        .output
-        .and_then(|o| {
-            o.text
-                .or_else(|| {
-                    o.output?
-                        .pointer("/sentence/text")?
-                        .as_str()
-                        .map(str::to_string)
-                })
-                .or_else(|| {
-                    o.choices?
-                        .into_iter()
-                        .next()?
-                        .message
-                        .and_then(|m| m.content_text())
-                })
+    let out = &parsed["output"];
+    let text_out = out["text"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| {
+            out.pointer("/output/sentence/text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
         })
+        .or_else(|| extract_content_text(out.pointer("/choices/0/message/content"), true))
         .ok_or_else(|| {
             AppError::Asr("DashScope ASR 响应缺少转写文本，请重试或检查模型配置".into())
         })?;
-
     if text_out.is_empty() {
         log::warn!(
             "DashScope ASR 返回空文本 (响应{}字符)",
             text.chars().count()
         );
     }
-
-    Ok(TranscriptionResult {
-        text: text_out,
-        duration: None,
-        success: true,
-        error: None,
-        language: None,
-    })
+    Ok(asr_result(text_out, None))
 }
 
 pub(crate) async fn transcribe_via_omni_chat(
@@ -205,30 +176,16 @@ pub(crate) async fn transcribe_via_omni_chat(
 ) -> Result<TranscriptionResult, AppError> {
     use eventsource_stream::Eventsource;
     use tokio_stream::StreamExt;
-
-    let encoded = b64(&audio_wav);
-    let data_url = format!("data:;base64,{}", encoded);
-
     let body = serde_json::json!({
-        "model": model,
-        "stream": true,
-        "stream_options": {"include_usage": false},
-        "modalities": ["text"],
+        "model": model, "stream": true, "stream_options": {"include_usage": false}, "modalities": ["text"],
         "messages": [
-            {
-                "role": "system",
-                "content": "You are a professional speech recognizer. Transcribe the audio verbatim. Output only the transcription with no extra commentary."
-            },
-            {
-                "role": "user",
-                "content": [
-                    {"type": "input_audio", "input_audio": {"data": data_url, "format": "wav"}},
-                    {"type": "text", "text": "Please transcribe this audio into text. Return the transcription only."}
-                ]
-            }
+            {"role": "system", "content": "You are a professional speech recognizer. Transcribe the audio verbatim. Output only the transcription with no extra commentary."},
+            {"role": "user", "content": [
+                {"type": "input_audio", "input_audio": {"data": format!("data:;base64,{}", b64(&audio_wav)), "format": "wav"}},
+                {"type": "text", "text": "Please transcribe this audio into text. Return the transcription only."}
+            ]}
         ]
     });
-
     let url = format!("{}{}", base, OMNI_CHAT_PATH);
     let resp = state
         .http_client
@@ -240,26 +197,21 @@ pub(crate) async fn transcribe_via_omni_chat(
         .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|e| AppError::Asr(format!("DashScope Omni 请求失败: {}", e)))?;
-
+        .map_err(|e| AppError::Asr(format!("DashScope Omni 请求失败: {e}")))?;
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
         return Err(AppError::Asr(format!(
-            "DashScope Omni HTTP {}: {}",
-            status, body
+            "DashScope Omni HTTP {status}: {}",
+            resp.text().await.unwrap_or_default()
         )));
     }
-
     let mut stream = resp.bytes_stream().eventsource();
-    let mut collected = String::new();
-    let mut stream_error: Option<String> = None;
-    let mut completed = false;
-
+    let (mut collected, mut stream_error, mut completed) = (String::new(), None, false);
     while let Some(event) = stream.next().await {
-        let event =
-            event.map_err(|e| AppError::Asr(format!("DashScope Omni 流式读取失败: {}", e)))?;
-        let data = event.data.trim();
+        let data = event
+            .map_err(|e| AppError::Asr(format!("DashScope Omni 流式读取失败: {e}")))?
+            .data;
+        let data = data.trim();
         if data.is_empty() {
             continue;
         }
@@ -267,27 +219,27 @@ pub(crate) async fn transcribe_via_omni_chat(
             completed = true;
             break;
         }
-        let parsed: OmniStreamChunk = serde_json::from_str(data)
+        let parsed: Value = serde_json::from_str(data)
             .map_err(|_| AppError::Asr("DashScope Omni 流式响应格式无效，请重试".into()))?;
-        if parsed
-            .code
-            .as_deref()
-            .is_some_and(|code| !code.is_empty() && code != "Success")
+        if parsed["code"]
+            .as_str()
+            .is_some_and(|c| !c.is_empty() && c != "Success")
         {
             return Err(AppError::Asr(
                 "DashScope Omni 返回服务错误，请检查 API Key、模型权限或额度后重试".into(),
             ));
         }
-        if let Some(err_obj) = parsed.error {
+        if !parsed["error"].is_null() {
             stream_error = Some(
-                err_obj
-                    .message
-                    .unwrap_or_else(|| "DashScope Omni 流中返回错误".into()),
+                parsed["error"]["message"]
+                    .as_str()
+                    .unwrap_or("DashScope Omni 流中返回错误")
+                    .to_string(),
             );
         }
-        if let Some(choices) = parsed.choices {
+        if let Some(choices) = parsed["choices"].as_array() {
             for choice in choices {
-                if let Some(reason) = choice.finish_reason.as_deref() {
+                if let Some(reason) = choice["finish_reason"].as_str() {
                     if reason != "stop" {
                         return Err(AppError::Asr(
                             "DashScope Omni 转写未正常完成，请重试".into(),
@@ -295,19 +247,16 @@ pub(crate) async fn transcribe_via_omni_chat(
                     }
                     completed = true;
                 }
-                if let Some(delta) = choice.delta {
-                    if let Some(content) = delta.content_as_string() {
-                        collected.push_str(&content);
-                    }
+                if let Some(content) = extract_content_text(choice.pointer("/delta/content"), false)
+                {
+                    collected.push_str(&content);
                 }
             }
         }
     }
-
     if let Some(err) = stream_error {
-        return Err(AppError::Asr(format!("DashScope Omni 返回错误: {}", err)));
+        return Err(AppError::Asr(format!("DashScope Omni 返回错误: {err}")));
     }
-
     if !completed {
         return Err(AppError::Asr("DashScope Omni 响应提前结束，请重试".into()));
     }
@@ -317,112 +266,7 @@ pub(crate) async fn transcribe_via_omni_chat(
             "DashScope Omni 流式响应为空，请检查模型可用性、额度或控制台日志".into(),
         ));
     }
-
-    Ok(TranscriptionResult {
-        text: collected,
-        duration: None,
-        success: true,
-        error: None,
-        language: None,
-    })
-}
-
-#[derive(Deserialize)]
-struct DashScopeAsrResponse {
-    output: Option<DashScopeAsrOutput>,
-    code: Option<String>,
-    message: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct DashScopeAsrOutput {
-    choices: Option<Vec<DashScopeAsrChoice>>,
-    text: Option<String>,
-    output: Option<serde_json::Value>,
-}
-
-#[derive(Deserialize)]
-struct DashScopeAsrChoice {
-    finish_reason: Option<String>,
-    message: Option<DashScopeAsrMessage>,
-}
-
-#[derive(Deserialize)]
-struct DashScopeAsrMessage {
-    content: Option<DashScopeAsrContentField>,
-}
-
-impl DashScopeAsrMessage {
-    fn content_text(self) -> Option<String> {
-        match self.content? {
-            DashScopeAsrContentField::Text(s) => Some(s),
-            DashScopeAsrContentField::List(items) => {
-                let texts = items
-                    .into_iter()
-                    .filter_map(|item| item.text)
-                    .collect::<Vec<_>>();
-                (!texts.is_empty()).then(|| texts.join(""))
-            }
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum DashScopeAsrContentField {
-    Text(String),
-    List(Vec<DashScopeAsrContent>),
-}
-
-#[derive(Deserialize)]
-struct DashScopeAsrContent {
-    text: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct OmniStreamChunk {
-    code: Option<String>,
-    choices: Option<Vec<OmniStreamChoice>>,
-    error: Option<OmniStreamError>,
-}
-
-#[derive(Deserialize)]
-struct OmniStreamChoice {
-    finish_reason: Option<String>,
-    delta: Option<OmniStreamDelta>,
-}
-
-#[derive(Deserialize)]
-struct OmniStreamDelta {
-    content: Option<serde_json::Value>,
-}
-
-impl OmniStreamDelta {
-    fn content_as_string(&self) -> Option<String> {
-        let content = self.content.as_ref()?;
-        if let Some(s) = content.as_str() {
-            return Some(s.to_string());
-        }
-        if let Some(arr) = content.as_array() {
-            let mut out = String::new();
-            for item in arr {
-                if let Some(obj) = item.as_object() {
-                    if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                        out.push_str(text);
-                    }
-                }
-            }
-            if !out.is_empty() {
-                return Some(out);
-            }
-        }
-        None
-    }
-}
-
-#[derive(Deserialize)]
-struct OmniStreamError {
-    message: Option<String>,
+    Ok(asr_result(collected, None))
 }
 
 #[cfg(test)]

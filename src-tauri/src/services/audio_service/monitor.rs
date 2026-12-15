@@ -11,49 +11,16 @@ use super::MICROPHONE_LEVEL_EMIT_INTERVAL_MS;
 use crate::state::{AppState, MicrophoneLevelMonitor};
 use crate::utils::AppError;
 
-fn mono_peak_i16(data: &[i16], ch: usize) -> u32 {
+fn mono_peak<T: Copy>(
+    data: &[T],
+    ch: usize,
+    single: impl Fn(T) -> u32,
+    frame: impl Fn(&[T]) -> u32,
+) -> u32 {
     if ch <= 1 {
-        data.iter()
-            .map(|s| s.unsigned_abs() as u32)
-            .max()
-            .unwrap_or(0)
+        data.iter().map(|&s| single(s)).max().unwrap_or(0)
     } else {
-        data.chunks_exact(ch)
-            .map(|f| {
-                let s: i32 = f.iter().map(|&v| v as i32).sum();
-                (s / ch as i32).unsigned_abs()
-            })
-            .max()
-            .unwrap_or(0)
-    }
-}
-fn mono_peak_f32(data: &[f32], ch: usize) -> u32 {
-    if ch <= 1 {
-        data.iter()
-            .map(|&s| f32_to_i16(s).unsigned_abs() as u32)
-            .max()
-            .unwrap_or(0)
-    } else {
-        data.chunks_exact(ch)
-            .map(|f| f32_to_i16(f.iter().sum::<f32>() / ch as f32).unsigned_abs() as u32)
-            .max()
-            .unwrap_or(0)
-    }
-}
-fn mono_peak_u16(data: &[u16], ch: usize) -> u32 {
-    if ch <= 1 {
-        data.iter()
-            .map(|&s| u16_to_i16(s).unsigned_abs() as u32)
-            .max()
-            .unwrap_or(0)
-    } else {
-        data.chunks_exact(ch)
-            .map(|f| {
-                let s: u64 = f.iter().map(|&v| v as u64).sum();
-                u16_to_i16((s / ch as u64) as u16).unsigned_abs() as u32
-            })
-            .max()
-            .unwrap_or(0)
+        data.chunks_exact(ch).map(frame).max().unwrap_or(0)
     }
 }
 
@@ -116,82 +83,105 @@ pub fn start_microphone_level_monitor(
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop = stop_flag.clone();
+    let app = app_handle.clone();
+    let dn = device_name.clone();
 
     let handle = std::thread::Builder::new()
         .name("mic-level-monitor".into())
-        .spawn({
-            let app = app_handle.clone();
-            let dn = device_name.clone();
-            move || {
-                let peak = Arc::new(AtomicU32::new(0));
-                let err_cb = |e: cpal::StreamError| log::warn!("麦克风预览流错误: {}", e);
-
-                let mk_i16 = {
-                    let p = peak.clone();
-                    move |d: &[i16], _: &cpal::InputCallbackInfo| {
-                        p.fetch_max(peak_to_meter(mono_peak_i16(d, ch)), Ordering::AcqRel);
-                    }
-                };
-                let mk_f32 = {
-                    let p = peak.clone();
-                    move |d: &[f32], _: &cpal::InputCallbackInfo| {
-                        p.fetch_max(peak_to_meter(mono_peak_f32(d, ch)), Ordering::AcqRel);
-                    }
-                };
-                let mk_u16 = {
-                    let p = peak.clone();
-                    move |d: &[u16], _: &cpal::InputCallbackInfo| {
-                        p.fetch_max(peak_to_meter(mono_peak_u16(d, ch)), Ordering::AcqRel);
-                    }
-                };
-
-                let stream = match build_input_stream_dispatch!(
-                    device, config, fmt, err_cb, mk_i16, mk_f32, mk_u16
-                ) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(format!("创建麦克风预览流失败: {}", e)));
-                        return;
-                    }
-                };
-                if let Err(e) = stream.play() {
-                    let _ = ready_tx.send(Err(format!("启动麦克风预览流失败: {}", e)));
+        .spawn(move || {
+            let peak = Arc::new(AtomicU32::new(0));
+            let err_cb = |e: cpal::StreamError| log::warn!("麦克风预览流错误: {}", e);
+            let record = |p: &Arc<AtomicU32>, v: u32| {
+                p.fetch_max(peak_to_meter(v), Ordering::AcqRel);
+            };
+            let (p1, p2, p3) = (peak.clone(), peak.clone(), peak.clone());
+            let stream = match build_input_stream_dispatch!(
+                device,
+                config,
+                fmt,
+                err_cb,
+                move |d: &[i16], _: &cpal::InputCallbackInfo| {
+                    record(
+                        &p1,
+                        mono_peak(
+                            d,
+                            ch,
+                            |s| s.unsigned_abs() as u32,
+                            |f| {
+                                (f.iter().map(|&v| v as i32).sum::<i32>() / ch as i32)
+                                    .unsigned_abs()
+                            },
+                        ),
+                    );
+                },
+                move |d: &[f32], _: &cpal::InputCallbackInfo| {
+                    record(
+                        &p2,
+                        mono_peak(
+                            d,
+                            ch,
+                            |s| f32_to_i16(s).unsigned_abs() as u32,
+                            |f| f32_to_i16(f.iter().sum::<f32>() / ch as f32).unsigned_abs() as u32,
+                        ),
+                    );
+                },
+                move |d: &[u16], _: &cpal::InputCallbackInfo| {
+                    record(
+                        &p3,
+                        mono_peak(
+                            d,
+                            ch,
+                            |s| u16_to_i16(s).unsigned_abs() as u32,
+                            |f| {
+                                u16_to_i16(
+                                    (f.iter().map(|&v| v as u64).sum::<u64>() / ch as u64) as u16,
+                                )
+                                .unsigned_abs() as u32
+                            },
+                        ),
+                    );
+                }
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(format!("创建麦克风预览流失败: {}", e)));
                     return;
                 }
-                let _ = ready_tx.send(Ok(()));
+            };
+            if let Err(e) = stream.play() {
+                let _ = ready_tx.send(Err(format!("启动麦克风预览流失败: {}", e)));
+                return;
+            }
+            let _ = ready_tx.send(Ok(()));
 
-                while !stop.load(Ordering::Relaxed) {
-                    let meter = peak.swap(0, Ordering::AcqRel) as f32 / 1000.0;
-                    let _ = app.emit(
-                        "microphone-level",
-                        serde_json::json!({ "deviceName": dn, "level": meter.clamp(0.0, 1.0) }),
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(
-                        MICROPHONE_LEVEL_EMIT_INTERVAL_MS,
-                    ));
-                }
+            while !stop.load(Ordering::Relaxed) {
+                let meter = peak.swap(0, Ordering::AcqRel) as f32 / 1000.0;
                 let _ = app.emit(
                     "microphone-level",
-                    serde_json::json!({ "deviceName": dn, "level": 0.0 }),
+                    serde_json::json!({ "deviceName": dn, "level": meter.clamp(0.0, 1.0) }),
                 );
-                drop(stream);
+                std::thread::sleep(std::time::Duration::from_millis(
+                    MICROPHONE_LEVEL_EMIT_INTERVAL_MS,
+                ));
             }
+            let _ = app.emit(
+                "microphone-level",
+                serde_json::json!({ "deviceName": dn, "level": 0.0 }),
+            );
+            drop(stream);
         })
         .map_err(|e| AppError::Audio(format!("创建麦克风预览线程失败: {}", e)))?;
 
-    match ready_rx.recv_timeout(std::time::Duration::from_secs(3)) {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            stop_flag.store(true, Ordering::Relaxed);
-            let _ = handle.join();
-            return Err(AppError::Audio(e));
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            stop_flag.store(true, Ordering::Relaxed);
-            let _ = handle.join();
-            return Err(AppError::Audio("麦克风预览启动超时".into()));
-        }
+    let ready_err = match ready_rx.recv_timeout(std::time::Duration::from_secs(3)) {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(e),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some("麦克风预览启动超时".into()),
         Err(_) => return Err(AppError::Audio("麦克风预览线程未返回结果".into())),
+    };
+    if let Some(msg) = ready_err {
+        stop_flag.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        return Err(AppError::Audio(msg));
     }
 
     let recording = state.recording.recording.lock();
@@ -204,8 +194,7 @@ pub fn start_microphone_level_monitor(
         requested_generation,
         recording.is_some(),
     ) {
-        drop(monitor);
-        drop(recording);
+        drop((monitor, recording));
         stop_flag.store(true, Ordering::Release);
         let _ = handle.join();
         return Err(AppError::Audio("麦克风预览启动请求已过期".into()));
@@ -224,26 +213,16 @@ pub fn test_microphone_sync(selected_device_name: Option<String>) -> Result<Stri
     let config = load_best_input_config(&device)?;
     let received = Arc::new(AtomicBool::new(false));
     let fmt = config.sample_format();
-
     let err_cb = |e: cpal::StreamError| log::warn!("麦克风测试流错误: {}", e);
-
-    let r1 = received.clone();
-    let r2 = received.clone();
-    let r3 = received.clone();
+    let (r1, r2, r3) = (received.clone(), received.clone(), received.clone());
     let stream = build_input_stream_dispatch!(
         device,
         config,
         fmt,
         err_cb,
-        move |_: &[i16], _: &cpal::InputCallbackInfo| {
-            r1.store(true, Ordering::Relaxed);
-        },
-        move |_: &[f32], _: &cpal::InputCallbackInfo| {
-            r2.store(true, Ordering::Relaxed);
-        },
-        move |_: &[u16], _: &cpal::InputCallbackInfo| {
-            r3.store(true, Ordering::Relaxed);
-        }
+        move |_: &[i16], _: &cpal::InputCallbackInfo| r1.store(true, Ordering::Relaxed),
+        move |_: &[f32], _: &cpal::InputCallbackInfo| r2.store(true, Ordering::Relaxed),
+        move |_: &[u16], _: &cpal::InputCallbackInfo| r3.store(true, Ordering::Relaxed)
     )
     .map_err(|e| AppError::Audio(format!("创建音频流失败: {}", e)))?;
 
@@ -253,11 +232,11 @@ pub fn test_microphone_sync(selected_device_name: Option<String>) -> Result<Stri
     std::thread::sleep(std::time::Duration::from_millis(220));
     drop(stream);
 
-    if received.load(Ordering::Relaxed) {
-        Ok(format!("麦克风正常 ({})", device_name))
+    Ok(if received.load(Ordering::Relaxed) {
+        format!("麦克风正常 ({})", device_name)
     } else {
-        Ok(format!("麦克风已连接但未检测到音频数据 ({})", device_name))
-    }
+        format!("麦克风已连接但未检测到音频数据 ({})", device_name)
+    })
 }
 
 #[cfg(test)]

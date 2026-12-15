@@ -45,25 +45,14 @@ export function useModelCatalog({ context, fetchModels }: {
       loadedContextRef.current = context;
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
-      if (loadedContextRef.current !== context) {
-        setModels([]);
-        setSourceUrl("");
-        loadedContextRef.current = null;
-      }
+      if (loadedContextRef.current !== context) { setModels([]); setSourceUrl(""); loadedContextRef.current = null; }
       setError(err instanceof Error ? err.message : t("settings.fetchModelsFailed"));
-    } finally {
-      if (requestId === requestIdRef.current) setLoading(false);
-    }
+    } finally { if (requestId === requestIdRef.current) setLoading(false); }
   }, [context, fetchModels, t]);
 
   useEffect(() => {
     setLoading(false);
-    if (loadedContextRef.current !== context) {
-      loadedContextRef.current = null;
-      setModels([]);
-      setSourceUrl("");
-      setError("");
-    }
+    if (loadedContextRef.current !== context) { loadedContextRef.current = null; setModels([]); setSourceUrl(""); setError(""); }
     return () => { requestIdRef.current += 1; };
   }, [context]);
 

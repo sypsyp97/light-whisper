@@ -60,18 +60,12 @@ impl WindowsSpeechCapture {
             (StreamCategory::Communications, "Communications"),
         ];
         let mut failures = Vec::with_capacity(categories.len());
-
-        for (category, category_name) in categories {
-            match Self::start_with_category(&enumerator, &device, category, category_name) {
+        for (category, name) in categories {
+            match Self::start_with_category(&enumerator, &device, category, name) {
                 Ok((client, capture_client, event, raw_buffer)) => {
                     #[cfg(test)]
-                    eprintln!("native_category={category_name}");
-                    log::info!(
-                        "使用 Windows 原生语音处理录音: 设备='{}', 类别={}, {}Hz, 1ch, i16",
-                        device_name,
-                        category_name,
-                        TARGET_SAMPLE_RATE
-                    );
+                    eprintln!("native_category={name}");
+                    log::info!("使用 Windows 原生语音处理录音: 设备='{device_name}', 类别={name}, {TARGET_SAMPLE_RATE}Hz, 1ch, i16");
                     return Ok(Self {
                         _com: com,
                         client,
@@ -80,13 +74,11 @@ impl WindowsSpeechCapture {
                         raw_buffer,
                     });
                 }
-                Err(err) => failures.push(format!("{category_name}: {err}")),
+                Err(err) => failures.push(format!("{name}: {err}")),
             }
         }
-
         Err(format!(
-            "设备 '{}' 不支持听写语音流（{}）",
-            device_name,
+            "设备 '{device_name}' 不支持听写语音流（{}）",
             failures.join("; ")
         ))
     }
@@ -99,12 +91,11 @@ impl WindowsSpeechCapture {
     ) -> Result<(AudioClient, AudioCaptureClient, Handle, Vec<u8>), String> {
         let mut client = device
             .get_iaudioclient()
-            .map_err(|err| format!("创建 AudioClient 失败: {err}"))?;
+            .map_err(|e| format!("创建 AudioClient 失败: {e}"))?;
         client
             .set_properties(AudioClientProperties::new().set_category(category))
-            .map_err(|err| format!("设置 {category_name} 类别失败: {err}"))?;
-
-        let desired_format = WaveFormat::new(
+            .map_err(|e| format!("设置 {category_name} 类别失败: {e}"))?;
+        let desired = WaveFormat::new(
             16,
             16,
             &SampleType::Int,
@@ -114,36 +105,33 @@ impl WindowsSpeechCapture {
         );
         let (_, min_period) = client
             .get_device_period()
-            .map_err(|err| format!("读取设备周期失败: {err}"))?;
+            .map_err(|e| format!("读取设备周期失败: {e}"))?;
         let mode = StreamMode::EventsShared {
             autoconvert: true,
             buffer_duration_hns: min_period,
         };
         client
-            .initialize_client(&desired_format, &Direction::Capture, &mode)
-            .map_err(|err| format!("初始化共享语音流失败: {err}"))?;
-
+            .initialize_client(&desired, &Direction::Capture, &mode)
+            .map_err(|e| format!("初始化共享语音流失败: {e}"))?;
         log_audio_effects(&client);
         configure_aec(&client, enumerator);
-
         let event = client
             .set_get_eventhandle()
-            .map_err(|err| format!("创建音频事件失败: {err}"))?;
-        let buffer_frames = client
+            .map_err(|e| format!("创建音频事件失败: {e}"))?;
+        let frames = client
             .get_buffer_size()
-            .map_err(|err| format!("读取音频缓冲大小失败: {err}"))?;
-        let capture_client = client
+            .map_err(|e| format!("读取音频缓冲大小失败: {e}"))?;
+        let capture = client
             .get_audiocaptureclient()
-            .map_err(|err| format!("创建捕获客户端失败: {err}"))?;
+            .map_err(|e| format!("创建捕获客户端失败: {e}"))?;
         client
             .start_stream()
-            .map_err(|err| format!("启动语音流失败: {err}"))?;
-
+            .map_err(|e| format!("启动语音流失败: {e}"))?;
         Ok((
             client,
-            capture_client,
+            capture,
             event,
-            vec![0; buffer_frames as usize * desired_format.get_blockalign() as usize],
+            vec![0; frames as usize * desired.get_blockalign() as usize],
         ))
     }
 
@@ -173,7 +161,7 @@ impl WindowsSpeechCapture {
             match self.read_event(samples) {
                 Ok(_) | Err(WasapiError::EventTimeout) => {}
                 Err(err) => {
-                    log::error!("Windows 原生音频流错误: {}", err);
+                    log::error!("Windows 原生音频流错误: {err}");
                     break;
                 }
             }
@@ -185,47 +173,42 @@ impl WindowsSpeechCapture {
         samples: &Arc<parking_lot::Mutex<Vec<i16>>>,
     ) -> Result<usize, WasapiError> {
         self.event.wait_for_event(EVENT_WAIT_MS)?;
-        let mut total_frames = 0;
-
-        loop {
-            let frames = self.capture_client.get_next_packet_size()?.unwrap_or(0) as usize;
-            if frames == 0 {
-                break;
-            }
-            let required_bytes = frames * std::mem::size_of::<i16>();
-            if self.raw_buffer.len() < required_bytes {
-                self.raw_buffer.resize(required_bytes, 0);
+        let mut total = 0;
+        while let Some(frames) = self
+            .capture_client
+            .get_next_packet_size()?
+            .filter(|&n| n > 0)
+        {
+            let need = frames as usize * 2;
+            if self.raw_buffer.len() < need {
+                self.raw_buffer.resize(need, 0);
             }
             let (read_frames, info) = self
                 .capture_client
-                .read_from_device(&mut self.raw_buffer[..required_bytes])?;
+                .read_from_device(&mut self.raw_buffer[..need])?;
             let read_frames = read_frames as usize;
             if read_frames == 0 {
                 continue;
             }
-
-            let mut chunk = Vec::with_capacity(read_frames);
-            if info.flags.silent {
-                chunk.resize(read_frames, 0);
+            let chunk: Vec<i16> = if info.flags.silent {
+                vec![0; read_frames]
             } else {
-                chunk.extend(
-                    self.raw_buffer[..read_frames * std::mem::size_of::<i16>()]
-                        .chunks_exact(2)
-                        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]])),
-                );
-            }
-
+                self.raw_buffer[..read_frames * 2]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&b| i16::from_le_bytes(b))
+                    .collect()
+            };
             let mut locked = samples.lock();
             warn_if_record_cap_reached(locked.len());
             mix_to_mono_capped_i16(&chunk, 1, &mut locked, MAX_RECORD_SAMPLES);
-            total_frames += read_frames;
-
+            total += read_frames;
             if info.flags.data_discontinuity {
                 log::warn!("Windows 原生音频流检测到数据不连续");
             }
         }
-
-        Ok(total_frames)
+        Ok(total)
     }
 }
 

@@ -1,11 +1,13 @@
 use super::*;
+#[cfg(test)]
+use crate::services::oauth_callback::base64_url_encode;
+use rand::{rngs::OsRng, Rng};
 use ring::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 
 pub const RESOURCE: &str = "https://api.openai.com/v1";
 const SCOPES: &str =
     "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 const DISCOVERY_URL: &str = "https://auth.openai.com/.well-known/openid-configuration";
-const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatgptRegistration {
@@ -46,40 +48,65 @@ struct LoginTarget<'a> {
     registration: Option<&'a ChatgptRegistration>,
 }
 
+#[derive(Deserialize)]
+struct Discovery {
+    issuer: String,
+    jwks_uri: String,
+    revocation_endpoint: String,
+}
+
+#[derive(Deserialize)]
+struct Jwks {
+    keys: Vec<Jwk>,
+}
+
+#[derive(Deserialize)]
+struct Jwk {
+    kid: String,
+    kty: String,
+    n: String,
+    e: String,
+    alg: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IdClaims {
+    iss: String,
+    aud: serde_json::Value,
+    sub: String,
+    exp: u64,
+    #[serde(default)]
+    nbf: Option<u64>,
+    #[serde(default)]
+    nonce: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+}
+
 static REGISTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn registry_path() -> std::path::PathBuf {
+fn registry_path() -> PathBuf {
     paths::get_data_dir().join("chatgpt_accounts.json")
 }
 
-fn read_registry() -> Result<Registry, String> {
-    let _guard = REGISTRY_LOCK.lock().map_err(|_| "ChatGPT 账户记录被锁定")?;
-    read_registry_unlocked()
-}
-
-fn read_registry_unlocked() -> Result<Registry, String> {
-    read_registry_at(&registry_path())
-}
-
-fn read_registry_at(path: &std::path::Path) -> Result<Registry, String> {
+fn read_registry_at(path: &Path) -> Result<Registry, String> {
     match std::fs::read(path) {
         Ok(raw) => serde_json::from_slice(&raw).map_err(|_| "读取 ChatGPT 账户记录失败".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let mut bytes = [0u8; 16];
-            OsRng.fill(&mut bytes);
-            bytes[6] = (bytes[6] & 0x0f) | 0x40;
-            bytes[8] = (bytes[8] & 0x3f) | 0x80;
-            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let mut b = [0u8; 16];
+            OsRng.fill(&mut b);
+            b[6] = (b[6] & 0x0f) | 0x40;
+            b[8] = (b[8] & 0x3f) | 0x80;
+            let h: String = b.iter().map(|v| format!("{v:02x}")).collect();
             let registry = Registry {
                 host_id: format!(
                     "urn:uuid:{}-{}-{}-{}-{}",
-                    &hex[..8],
-                    &hex[8..12],
-                    &hex[12..16],
-                    &hex[16..20],
-                    &hex[20..]
+                    &h[..8],
+                    &h[8..12],
+                    &h[12..16],
+                    &h[16..20],
+                    &h[20..]
                 ),
-                accounts: Vec::new(),
                 ..Default::default()
             };
             write_registry_at(path, &registry)?;
@@ -89,25 +116,46 @@ fn read_registry_at(path: &std::path::Path) -> Result<Registry, String> {
     }
 }
 
-fn write_registry_at(path: &std::path::Path, registry: &Registry) -> Result<(), String> {
+fn write_registry_at(path: &Path, registry: &Registry) -> Result<(), String> {
     let raw = serde_json::to_vec(registry).map_err(|_| "序列化 ChatGPT 账户记录失败")?;
     paths::atomic_write(path, &raw).map_err(|_| "保存 ChatGPT 账户记录失败".into())
+}
+
+fn mutate_registry_at(
+    path: &Path,
+    f: impl FnOnce(&mut Registry) -> Result<(), String>,
+) -> Result<(), String> {
+    let _guard = REGISTRY_LOCK.lock().map_err(|_| "ChatGPT 账户记录被锁定")?;
+    let mut registry = read_registry_at(path)?;
+    f(&mut registry)?;
+    write_registry_at(path, &registry)
 }
 
 pub(super) fn forget_account(client_id: &str) -> Result<(), String> {
     forget_account_at(&registry_path(), client_id)
 }
 
-fn forget_account_at(path: &std::path::Path, client_id: &str) -> Result<(), String> {
-    let _guard = REGISTRY_LOCK.lock().map_err(|_| "ChatGPT 账户记录被锁定")?;
-    let mut registry = read_registry_at(path)?;
-    registry.accounts.retain(|r| r.client_id != client_id);
-    registry.pending_client_ids.retain(|id| id != client_id);
-    if registry.last_client_id.as_deref() == Some(client_id) {
-        registry.last_client_id = None;
-    }
+fn forget_account_at(path: &Path, client_id: &str) -> Result<(), String> {
+    mutate_registry_at(path, |r| {
+        r.accounts.retain(|a| a.client_id != client_id);
+        r.pending_client_ids.retain(|id| id != client_id);
+        if r.last_client_id.as_deref() == Some(client_id) {
+            r.last_client_id = None;
+        }
+        Ok(())
+    })
+}
 
-    write_registry_at(path, &registry)
+fn preferred_client_id(registry: &Registry) -> Option<&str> {
+    registry
+        .last_client_id
+        .as_deref()
+        .filter(|id| {
+            registry.accounts.iter().any(|r| r.client_id == *id)
+                || registry.pending_client_ids.iter().any(|p| p == id)
+        })
+        .or_else(|| registry.accounts.last().map(|r| r.client_id.as_str()))
+        .or_else(|| registry.pending_client_ids.last().map(String::as_str))
 }
 
 fn select_account<'a>(
@@ -122,23 +170,22 @@ fn select_account<'a>(
             Err("新建 ChatGPT 注册时不能指定已有账户。".into())
         };
     }
-    let requested = client_id.or_else(|| preferred_client_id(registry));
-    match requested {
+    match client_id.or_else(|| preferred_client_id(registry)) {
         Some(id) => registry
             .accounts
             .iter()
             .find(|r| r.client_id == id)
-            .map(|registration| LoginTarget {
-                client_id: &registration.client_id,
-                registration: Some(registration),
+            .map(|r| LoginTarget {
+                client_id: &r.client_id,
+                registration: Some(r),
             })
             .or_else(|| {
                 registry
                     .pending_client_ids
                     .iter()
-                    .find(|pending| pending.as_str() == id)
-                    .map(|id| LoginTarget {
-                        client_id: id,
+                    .find(|p| p.as_str() == id)
+                    .map(|p| LoginTarget {
+                        client_id: p,
                         registration: None,
                     })
             })
@@ -148,72 +195,43 @@ fn select_account<'a>(
     }
 }
 
-fn preferred_client_id(registry: &Registry) -> Option<&str> {
-    registry
-        .last_client_id
-        .as_deref()
-        .filter(|id| {
-            registry.accounts.iter().any(|r| r.client_id == *id)
-                || registry
-                    .pending_client_ids
-                    .iter()
-                    .any(|pending| pending == id)
-        })
-        .or_else(|| registry.accounts.last().map(|r| r.client_id.as_str()))
-        .or_else(|| registry.pending_client_ids.last().map(String::as_str))
-}
-
-fn remember_pending(client_id: &str) -> Result<(), String> {
-    remember_pending_at(&registry_path(), client_id)
-}
-
-fn remember_pending_at(path: &std::path::Path, client_id: &str) -> Result<(), String> {
-    let _guard = REGISTRY_LOCK.lock().map_err(|_| "ChatGPT 账户记录被锁定")?;
-    let mut registry = read_registry_at(path)?;
-    if !registry.accounts.iter().any(|r| r.client_id == client_id) {
-        registry.pending_client_ids.retain(|id| id != client_id);
-        registry.pending_client_ids.push(client_id.to_owned());
-    }
-    registry.last_client_id = Some(client_id.to_owned());
-    write_registry_at(path, &registry)
+fn remember_pending_at(path: &Path, client_id: &str) -> Result<(), String> {
+    mutate_registry_at(path, |r| {
+        if !r.accounts.iter().any(|a| a.client_id == client_id) {
+            r.pending_client_ids.retain(|id| id != client_id);
+            r.pending_client_ids.push(client_id.to_owned());
+        }
+        r.last_client_id = Some(client_id.to_owned());
+        Ok(())
+    })
 }
 
 pub(super) fn remember_account(account: &ChatgptRegistration) -> Result<(), String> {
     remember_account_at(&registry_path(), account)
 }
 
-fn remember_account_at(
-    path: &std::path::Path,
-    account: &ChatgptRegistration,
-) -> Result<(), String> {
-    let _guard = REGISTRY_LOCK.lock().map_err(|_| "ChatGPT 账户记录被锁定")?;
-    let mut registry = read_registry_at(path)?;
-    if registry
-        .accounts
-        .iter()
-        .any(|r| r.client_id == account.client_id && r.subject != account.subject)
-    {
-        return Err("ChatGPT 账户身份与原注册不一致，请重新添加账户。".into());
-    }
-    registry
-        .accounts
-        .retain(|r| r.client_id != account.client_id);
-    registry.accounts.push(account.clone());
-    registry
-        .pending_client_ids
-        .retain(|id| id != &account.client_id);
-    registry.last_client_id = Some(account.client_id.clone());
-    write_registry_at(path, &registry)
+fn remember_account_at(path: &Path, account: &ChatgptRegistration) -> Result<(), String> {
+    mutate_registry_at(path, |r| {
+        if r.accounts
+            .iter()
+            .any(|a| a.client_id == account.client_id && a.subject != account.subject)
+        {
+            return Err("ChatGPT 账户身份与原注册不一致，请重新添加账户。".into());
+        }
+        r.accounts.retain(|a| a.client_id != account.client_id);
+        r.accounts.push(account.clone());
+        r.pending_client_ids.retain(|id| id != &account.client_id);
+        r.last_client_id = Some(account.client_id.clone());
+        Ok(())
+    })
 }
 
 pub(super) fn saved_accounts() -> Vec<ChatgptAccount> {
-    let Ok(raw) = std::fs::read(registry_path()) else {
-        return Vec::new();
-    };
-    let Ok(registry) = serde_json::from_slice::<Registry>(&raw) else {
-        return Vec::new();
-    };
-    account_summaries(registry)
+    std::fs::read(registry_path())
+        .ok()
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .map(account_summaries)
+        .unwrap_or_default()
 }
 
 fn account_summaries(registry: Registry) -> Vec<ChatgptAccount> {
@@ -226,32 +244,25 @@ fn account_summaries(registry: Registry) -> Vec<ChatgptAccount> {
             email: r.email,
             pending: false,
         })
+        .chain(
+            registry
+                .pending_client_ids
+                .into_iter()
+                .map(|client_id| ChatgptAccount {
+                    client_id,
+                    email: None,
+                    pending: true,
+                }),
+        )
         .collect();
-    accounts.extend(
-        registry
-            .pending_client_ids
-            .into_iter()
-            .map(|client_id| ChatgptAccount {
-                client_id,
-                email: None,
-                pending: true,
-            }),
-    );
-    if let Some(index) = accounts
+    if let Some(i) = accounts
         .iter()
         .position(|r| Some(&r.client_id) == preferred.as_ref())
     {
-        let recent = accounts.remove(index);
+        let recent = accounts.remove(i);
         accounts.push(recent);
     }
     accounts
-}
-
-#[derive(Deserialize)]
-struct Discovery {
-    issuer: String,
-    jwks_uri: String,
-    revocation_endpoint: String,
 }
 
 fn trusted_auth_url(url: &str) -> bool {
@@ -270,7 +281,6 @@ async fn discovery(client: &reqwest::Client) -> Result<Discovery, String> {
 
 fn discovery_transport_reason(error: &reqwest::Error) -> &'static str {
     use std::{error::Error, io};
-
     if error.is_timeout() {
         return "timeout";
     }
@@ -282,18 +292,16 @@ fn discovery_transport_reason(error: &reqwest::Error) -> &'static str {
         if cause.is::<rustls::Error>() {
             return "tls";
         }
-        // hyper-util's resolver error and tokio-rustls's handshake EOF use fixed labels.
         match cause.to_string().as_str() {
             "dns error" => return "dns",
             "tls handshake eof" => return "tls",
             _ => {}
         }
-        if let Some(io_error) = cause.downcast_ref::<io::Error>() {
-            if io_error.kind() == io::ErrorKind::ConnectionRefused {
+        if let Some(io_err) = cause.downcast_ref::<io::Error>() {
+            if io_err.kind() == io::ErrorKind::ConnectionRefused {
                 return "connection_refused";
             }
-            // io::Error::source() can skip its wrapped error, including a TLS failure.
-            source = io_error.get_ref().map(|inner| inner as &dyn Error);
+            source = io_err.get_ref().map(|inner| inner as &dyn Error);
         } else {
             source = cause.source();
         }
@@ -304,13 +312,13 @@ fn discovery_transport_reason(error: &reqwest::Error) -> &'static str {
 async fn discovery_at(client: &reqwest::Client, url: &str) -> Result<Discovery, String> {
     let response = client
         .get(url)
-        .timeout(HTTP_TIMEOUT)
+        .timeout(TOKEN_HTTP_TIMEOUT)
         .send()
         .await
-        .map_err(|error| {
+        .map_err(|e| {
             log::warn!(
                 "chatgpt_discovery reason={}",
-                discovery_transport_reason(&error)
+                discovery_transport_reason(&e)
             );
             "获取 ChatGPT 授权元数据失败"
         })?;
@@ -321,13 +329,15 @@ async fn discovery_at(client: &reqwest::Client, url: &str) -> Result<Discovery, 
         );
         "ChatGPT 授权元数据不可用"
     })?;
-    let body = response.bytes().await.map_err(|error| {
-        let reason = if error.is_timeout() {
-            "timeout"
-        } else {
-            "response_read"
-        };
-        log::warn!("chatgpt_discovery stage=response_body reason={reason}");
+    let body = response.bytes().await.map_err(|e| {
+        log::warn!(
+            "chatgpt_discovery stage=response_body reason={}",
+            if e.is_timeout() {
+                "timeout"
+            } else {
+                "response_read"
+            }
+        );
         "ChatGPT 授权元数据格式无效"
     })?;
     let data: Discovery = serde_json::from_slice(&body).map_err(|_| {
@@ -344,32 +354,6 @@ async fn discovery_at(client: &reqwest::Client, url: &str) -> Result<Discovery, 
     Ok(data)
 }
 
-#[derive(Deserialize)]
-struct Jwks {
-    keys: Vec<Jwk>,
-}
-#[derive(Deserialize)]
-struct Jwk {
-    kid: String,
-    kty: String,
-    n: String,
-    e: String,
-    alg: Option<String>,
-}
-#[derive(Deserialize)]
-struct IdClaims {
-    iss: String,
-    aud: serde_json::Value,
-    sub: String,
-    exp: u64,
-    #[serde(default)]
-    nbf: Option<u64>,
-    #[serde(default)]
-    nonce: Option<String>,
-    #[serde(default)]
-    email: Option<String>,
-}
-
 fn validate_id_token(
     token: &str,
     jwks: &Jwks,
@@ -378,7 +362,7 @@ fn validate_id_token(
     subject: Option<&str>,
     now_secs: u64,
 ) -> Result<IdClaims, String> {
-    let parts = token.split('.').collect::<Vec<_>>();
+    let parts: Vec<_> = token.split('.').collect();
     if parts.len() != 3 {
         return Err("ChatGPT 身份 token 格式无效".into());
     }
@@ -413,13 +397,13 @@ fn validate_id_token(
     .map_err(|_| "ChatGPT 身份 token 签名验证失败")?;
     let claims: IdClaims =
         serde_json::from_slice(&decode(parts[1])?).map_err(|_| "ChatGPT 身份 token 内容无效")?;
-    let audience_matches = claims.aud.as_str() == Some(client_id)
+    let aud_ok = claims.aud.as_str() == Some(client_id)
         || claims
             .aud
             .as_array()
             .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(client_id)));
     if claims.iss != ISSUER
-        || !audience_matches
+        || !aud_ok
         || claims.exp <= now_secs
         || claims.nbf.is_some_and(|n| n > now_secs.saturating_add(60))
         || claims.sub.trim().is_empty()
@@ -431,22 +415,11 @@ fn validate_id_token(
     Ok(claims)
 }
 
-async fn verified_claims(
-    client: &reqwest::Client,
-    token: &str,
-    client_id: &str,
-    nonce: Option<&str>,
-    subject: Option<&str>,
-) -> Result<IdClaims, String> {
-    let jwks = signing_keys(client).await?;
-    validate_id_token(token, &jwks, client_id, nonce, subject, now_ms() / 1000)
-}
-
 async fn signing_keys(client: &reqwest::Client) -> Result<Jwks, String> {
     let metadata = discovery(client).await?;
-    let jwks: Jwks = client
+    client
         .get(metadata.jwks_uri)
-        .timeout(HTTP_TIMEOUT)
+        .timeout(TOKEN_HTTP_TIMEOUT)
         .send()
         .await
         .map_err(|_| "获取 ChatGPT 签名密钥失败")?
@@ -454,8 +427,7 @@ async fn signing_keys(client: &reqwest::Client) -> Result<Jwks, String> {
         .map_err(|_| "ChatGPT 签名密钥不可用")?
         .json()
         .await
-        .map_err(|_| "ChatGPT 签名密钥格式无效")?;
-    Ok(jwks)
+        .map_err(|_| "ChatGPT 签名密钥格式无效".into())
 }
 
 fn authorize_url(
@@ -466,7 +438,7 @@ fn authorize_url(
     registry: &Registry,
     account: Option<&LoginTarget<'_>>,
 ) -> Result<String, String> {
-    let mut parameters = vec![
+    let mut params = vec![
         (
             "client_id",
             account.map_or("dynamic_agent_client", |r| r.client_id),
@@ -482,23 +454,16 @@ fn authorize_url(
         ("code_challenge_method", "S256"),
     ];
     if account.is_none() {
-        parameters.push(("agent_name_hint", "light-whisper"));
+        params.push(("agent_name_hint", "light-whisper"));
     } else if account
         .and_then(|r| r.registration)
         .is_some_and(|r| !r.plan_usage_enabled())
     {
-        parameters.push(("prompt", "consent"));
+        params.push(("prompt", "consent"));
     }
-    reqwest::Url::parse_with_params(&format!("{ISSUER}/api/accounts/authorize"), &parameters)
+    reqwest::Url::parse_with_params(&format!("{ISSUER}/api/accounts/authorize"), &params)
         .map(|u| u.to_string())
         .map_err(|_| "构造 ChatGPT 登录地址失败".into())
-}
-
-async fn token_request(
-    client: &reqwest::Client,
-    form: &[(&str, &str)],
-) -> Result<TokenResponse, String> {
-    token_request_at(client, &format!("{ISSUER}/api/accounts/oauth/token"), form).await
 }
 
 async fn token_request_at(
@@ -508,7 +473,7 @@ async fn token_request_at(
 ) -> Result<TokenResponse, String> {
     let response = client
         .post(endpoint)
-        .timeout(HTTP_TIMEOUT)
+        .timeout(TOKEN_HTTP_TIMEOUT)
         .form(form)
         .send()
         .await
@@ -519,21 +484,11 @@ async fn token_request_at(
         .await
         .map_err(|_| "读取 ChatGPT token 响应失败")?;
     if !status.is_success() {
-        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
-
-        let code = value["error"]
-            .as_str()
-            .or_else(|| value["error"]["code"].as_str())
-            .unwrap_or("");
-        if matches!(
-            code,
-            "invalid_grant"
-                | "invalid_refresh_token"
-                | "token_expired"
-                | "refresh_token_expired"
-                | "refresh_token_reused"
-                | "refresh_token_invalidated"
-        ) {
+        let body = String::from_utf8_lossy(&bytes);
+        if oauth_error_code(&body)
+            .as_deref()
+            .is_some_and(is_reauth_error_code)
+        {
             return Err("CHATGPT_REAUTH_REQUIRED: ChatGPT 授权已失效，请重新登录。".into());
         }
         return Err(format!("ChatGPT token 请求失败 ({status})，请稍后重试。"));
@@ -548,21 +503,18 @@ fn session_from_tokens(
     if let Some(scope) = tokens.scope {
         registration.scopes = scope.split_whitespace().map(str::to_string).collect();
     }
-    if tokens.access_token.trim().is_empty()
-        || tokens
-            .refresh_token
-            .as_deref()
-            .is_none_or(|t| t.trim().is_empty())
-    {
-        return Err("ChatGPT 登录未返回完整凭据，请重新登录。".into());
-    }
+    let refresh_token = tokens
+        .refresh_token
+        .filter(|t| !t.trim().is_empty())
+        .filter(|_| !tokens.access_token.trim().is_empty())
+        .ok_or("ChatGPT 登录未返回完整凭据，请重新登录。")?;
     Ok(OpenaiCodexOauthSession {
         email: registration.email.clone(),
         account_id: Some(registration.subject.clone()),
         registration: Some(registration),
         id_token: tokens.id_token.unwrap_or_default(),
         access_token: tokens.access_token,
-        refresh_token: tokens.refresh_token.unwrap(),
+        refresh_token,
         expires_at_ms: tokens
             .expires_in
             .map(|s| now_ms().saturating_add(s.saturating_mul(1000))),
@@ -580,13 +532,15 @@ pub(super) async fn login(
         .openai_codex_oauth_state()
         .begin_login_after_refresh()
         .await;
-    let registry = read_registry()?;
+    let registry = {
+        let _guard = REGISTRY_LOCK.lock().map_err(|_| "ChatGPT 账户记录被锁定")?;
+        read_registry_at(&registry_path())?
+    };
     let previous = select_account(&registry, client_id, new_account)?;
     let listeners = bind_callback_listeners().await?;
     let redirect = format!("http://127.0.0.1:{}{CALLBACK_PATH}", listeners.port);
     let (verifier, challenge) = generate_pkce_pair();
-    let pending_state = generate_state();
-    let nonce = generate_state();
+    let (pending_state, nonce) = (generate_state(), generate_state());
     let url = authorize_url(
         &redirect,
         &challenge,
@@ -603,19 +557,18 @@ pub(super) async fn login(
     } = wait_for_callback(listeners, pending_state).await?;
     let result = async {
         let issued_id = match (previous.as_ref(), issued_id) {
-            (Some(account), Some(id)) if id != account.client_id => {
+            (Some(a), Some(id)) if id != a.client_id => {
                 return Err("ChatGPT 返回的客户端与所选账户不一致".into())
             }
-            (Some(account), _) => account.client_id.to_owned(),
+            (Some(a), _) => a.client_id.to_owned(),
             (None, Some(id)) if !id.trim().is_empty() && id != "dynamic_agent_client" => id,
             _ => return Err("ChatGPT 注册没有返回客户端 ID，请重新登录。".into()),
         };
-
         if !state
             .openai_codex_oauth_state()
             .record_login_progress(login.token(), || {
                 if previous.as_ref().and_then(|r| r.registration).is_none() {
-                    remember_pending(&issued_id)
+                    remember_pending_at(&registry_path(), &issued_id)
                 } else {
                     Ok(())
                 }
@@ -623,8 +576,9 @@ pub(super) async fn login(
         {
             return Err("ChatGPT 登录已被更新的操作取代，请重试。".into());
         }
-        let tokens = token_request(
+        let tokens = token_request_at(
             &state.http_client,
+            &format!("{ISSUER}/api/accounts/oauth/token"),
             &[
                 ("grant_type", "authorization_code"),
                 ("client_id", &issued_id),
@@ -635,20 +589,21 @@ pub(super) async fn login(
             ],
         )
         .await?;
-        let claims = verified_claims(
-            &state.http_client,
+        let jwks = signing_keys(&state.http_client).await?;
+        let claims = validate_id_token(
             tokens
                 .id_token
                 .as_deref()
                 .ok_or("ChatGPT 登录缺少身份 token")?,
+            &jwks,
             &issued_id,
             Some(&nonce),
             previous
                 .as_ref()
                 .and_then(|r| r.registration)
                 .map(|r| r.subject.as_str()),
-        )
-        .await?;
+            now_ms() / 1000,
+        )?;
         let registration = ChatgptRegistration {
             client_id: issued_id,
             subject: claims.sub,
@@ -656,12 +611,16 @@ pub(super) async fn login(
             scopes: Vec::new(),
             email: claims.email,
         };
-        let session = session_from_tokens(tokens, registration)?;
-        persist_login_session(app, state, login.token(), session)
+        persist_login_session(
+            app,
+            state,
+            login.token(),
+            session_from_tokens(tokens, registration)?,
+        )
     }
     .await;
     let html = match &result {
-        Ok(status) if !status.plan_usage_enabled => callback_html(
+        Ok(s) if !s.plan_usage_enabled => callback_html(
             "Signed In",
             "已登录，但未允许轻语使用 ChatGPT 套餐额度。请返回轻语重新授权。",
             false,
@@ -671,7 +630,7 @@ pub(super) async fn login(
             "可以关闭这个页面并返回轻语。",
             true,
         ),
-        Err(error) => callback_html("Authorization Failed", error, false),
+        Err(e) => callback_html("Authorization Failed", e, false),
     };
     let _ = respond_with_html(&mut stream, "200 OK", &html).await;
     result
@@ -685,10 +644,10 @@ pub(super) async fn refresh(
         .registration
         .as_ref()
         .ok_or("ChatGPT 客户端记录缺失")?;
-
     let keys = signing_keys(client).await?;
-    let mut tokens = token_request(
+    let mut tokens = token_request_at(
         client,
+        &format!("{ISSUER}/api/accounts/oauth/token"),
         &[
             ("grant_type", "refresh_token"),
             ("client_id", &registration.client_id),
@@ -707,9 +666,9 @@ pub(super) async fn refresh(
             now_ms() / 1000,
         )?;
     }
-    if tokens.refresh_token.is_none() {
-        tokens.refresh_token = Some(session.refresh_token.clone());
-    }
+    tokens
+        .refresh_token
+        .get_or_insert_with(|| session.refresh_token.clone());
     let mut refreshed = session_from_tokens(tokens, registration.clone())?;
     if refreshed.id_token.is_empty() {
         refreshed.id_token.clone_from(&session.id_token);
@@ -727,7 +686,7 @@ pub(super) async fn revoke(
     let metadata = discovery(client).await.map_err(|_| UNCONFIRMED)?;
     client
         .post(metadata.revocation_endpoint)
-        .timeout(HTTP_TIMEOUT)
+        .timeout(TOKEN_HTTP_TIMEOUT)
         .form(&[
             ("token", session.refresh_token.as_str()),
             ("token_type_hint", "refresh_token"),

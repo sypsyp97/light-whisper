@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { Archive, Copy, Download, LoaderCircle, Power, RefreshCw, ShieldCheck, Upload } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { SettingsReveal } from "./SettingsReveal";
+import { ToggleSwitch } from "./SettingsControls";
 
 interface SystemSettingsSectionsProps {
   lastExportPath: string | null;
@@ -23,25 +24,7 @@ interface SystemSettingsSectionsProps {
   onUpdateAction: () => void;
 }
 
-export default function SystemSettingsSections({
-  lastExportPath,
-  exporting,
-  autostart,
-  autostartLoading,
-  autostartMinimized,
-  autostartMinimizedLoading,
-  appVersion,
-  updateStatusText,
-  latestAvailableVersion,
-  updateChecking,
-  onExport,
-  onCopyExportPath,
-  onImport,
-  onTestPaste,
-  onToggleAutostart,
-  onToggleAutostartMinimized,
-  onUpdateAction,
-}: SystemSettingsSectionsProps) {
+export default function SystemSettingsSections(props: SystemSettingsSectionsProps) {
   const { t } = useTranslation();
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -53,39 +36,24 @@ export default function SystemSettingsSections({
           <h2 className="settings-section-title">{t("settings.data")}</h2>
         </div>
         <div className="settings-data-actions">
-          <button className="btn-ghost settings-data-action" onClick={onExport} disabled={exporting} aria-busy={exporting}>
-            {exporting ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : <Download size={13} />}{t("settings.exportConfig")}
+          <button className="btn-ghost settings-data-action" onClick={props.onExport} disabled={props.exporting} aria-busy={props.exporting}>
+            {props.exporting ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : <Download size={13} />}{t("settings.exportConfig")}
           </button>
           <button className="btn-ghost settings-data-action" onClick={() => importInputRef.current?.click()}>
             <Upload size={13} />{t("settings.importConfig")}
           </button>
           <input
-            ref={importInputRef}
-            className="settings-visually-hidden"
-            type="file"
-            accept=".json,application/json"
-            aria-label={t("settings.importConfig")}
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (!file) return;
-              void file.text().then(onImport);
-            }}
+            ref={importInputRef} className="settings-visually-hidden" type="file" accept=".json,application/json" aria-label={t("settings.importConfig")}
+            onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void file.text().then(props.onImport); }}
           />
         </div>
-        {lastExportPath && (
+        {props.lastExportPath && (
           <div className="export-path-row">
             <div className="export-path-body">
               <span className="export-path-label">{t("settings.exportPath")}</span>
-              <code className="export-path-value" title={lastExportPath}>{lastExportPath}</code>
+              <code className="export-path-value" title={props.lastExportPath}>{props.lastExportPath}</code>
             </div>
-            <button
-              type="button"
-              className="export-path-copy"
-              onClick={onCopyExportPath}
-              aria-label={t("settings.copyExportPath")}
-              title={t("settings.copyExportPath")}
-            >
+            <button type="button" className="export-path-copy" onClick={props.onCopyExportPath} aria-label={t("settings.copyExportPath")} title={t("settings.copyExportPath")}>
               <Copy size={13} />
             </button>
           </div>
@@ -103,7 +71,7 @@ export default function SystemSettingsSections({
               <ShieldCheck size={14} className="icon-tertiary" />
               <span className="permission-label">{t("settings.accessibilityPaste")}</span>
             </div>
-            <button className="test-btn" onClick={onTestPaste}>{t("common.test")}</button>
+            <button className="test-btn" onClick={props.onTestPaste}>{t("common.test")}</button>
           </div>
         </div>
       </section>
@@ -115,39 +83,15 @@ export default function SystemSettingsSections({
         </div>
         <div className="settings-row">
           <span className="permission-label">{t("settings.autostart")}</span>
-          <button
-            role="switch"
-            aria-checked={autostart}
-            aria-busy={autostartLoading}
-            aria-label={t("settings.autostart")}
-            onClick={onToggleAutostart}
-            className="toggle-switch"
-            data-active={autostart}
-            disabled={autostartLoading}
-          >
-            <div className="toggle-knob" />
-          </button>
+          <ToggleSwitch checked={props.autostart} dataActive={props.autostart} ariaBusy={props.autostartLoading} disabled={props.autostartLoading} label={t("settings.autostart")} onClick={props.onToggleAutostart} />
         </div>
-        <SettingsReveal open={autostart}>
+        <SettingsReveal open={props.autostart}>
           <div className="settings-row settings-startup-option">
             <div className="settings-column settings-startup-copy">
               <span className="permission-label">{t("settings.autostartMinimized")}</span>
               <p id="autostart-minimized-hint" className="settings-hint">{t("settings.autostartMinimizedHint")}</p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autostartMinimized}
-              aria-busy={autostartMinimizedLoading}
-              aria-label={t("settings.autostartMinimized")}
-              aria-describedby="autostart-minimized-hint"
-              onClick={onToggleAutostartMinimized}
-              className="toggle-switch"
-              data-active={autostartMinimized}
-              disabled={autostartMinimizedLoading}
-            >
-              <div className="toggle-knob" />
-            </button>
+            <ToggleSwitch checked={props.autostartMinimized} dataActive={props.autostartMinimized} ariaBusy={props.autostartMinimizedLoading} disabled={props.autostartMinimizedLoading} label={t("settings.autostartMinimized")} ariaDescribedBy="autostart-minimized-hint" onClick={props.onToggleAutostartMinimized} />
           </div>
         </SettingsReveal>
       </section>
@@ -162,31 +106,15 @@ export default function SystemSettingsSections({
             <RefreshCw size={14} className="icon-tertiary" />
             <div className="settings-column settings-update-details">
               <span className="permission-label">{t("settings.checkAppUpdate")}</span>
-              <p className="settings-hint">
-                {updateStatusText || t("settings.currentVersion", { version: appVersion || "..." })}
-              </p>
-              {latestAvailableVersion && (
-                <p className="settings-hint">
-                  {t("settings.newVersionAvailable", { version: latestAvailableVersion })}
-                </p>
-              )}
+              <p className="settings-hint">{props.updateStatusText || t("settings.currentVersion", { version: props.appVersion || "..." })}</p>
+              {props.latestAvailableVersion && <p className="settings-hint">{t("settings.newVersionAvailable", { version: props.latestAvailableVersion })}</p>}
             </div>
           </div>
-          <button
-            className="test-btn settings-update-button"
-            onClick={onUpdateAction}
-            disabled={updateChecking}
-          >
-            {updateChecking
-              ? t("settings.checking")
-              : latestAvailableVersion
-                ? t("settings.goToDownload")
-                : t("settings.checkUpdate")}
+          <button className="test-btn settings-update-button" onClick={props.onUpdateAction} disabled={props.updateChecking}>
+            {props.updateChecking ? t("settings.checking") : props.latestAvailableVersion ? t("settings.goToDownload") : t("settings.checkUpdate")}
           </button>
         </div>
-        {latestAvailableVersion && (
-          <p className="settings-hint settings-update-source">{t("settings.updateSource")}</p>
-        )}
+        {props.latestAvailableVersion && <p className="settings-hint settings-update-source">{t("settings.updateSource")}</p>}
       </section>
     </>
   );

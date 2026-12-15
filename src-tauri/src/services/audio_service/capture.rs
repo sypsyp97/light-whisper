@@ -229,33 +229,28 @@ pub(super) fn load_best_input_config(
         .supported_input_configs()
         .map_err(|e| AppError::Audio(format!("查询音频设备配置失败: {}", e)))?
         .collect();
-
     if configs.is_empty() {
         return Err(AppError::Audio("音频设备不支持任何输入配置".into()));
     }
 
-    let supports_16k = |c: &&cpal::SupportedStreamConfigRange| {
+    let pref = [I16, F32, U16];
+    let supports_16k = |c: &cpal::SupportedStreamConfigRange| {
         c.min_sample_rate().0 <= TARGET_SAMPLE_RATE && c.max_sample_rate().0 >= TARGET_SAMPLE_RATE
     };
-    let fmt = |f| move |c: &&cpal::SupportedStreamConfigRange| c.sample_format() == f;
-
-    let pick = configs
-        .iter()
-        .find(|c| fmt(I16)(c) && supports_16k(c))
-        .or_else(|| configs.iter().find(|c| fmt(F32)(c) && supports_16k(c)))
-        .or_else(|| configs.iter().find(|c| fmt(U16)(c) && supports_16k(c)))
-        .map(|c| c.with_sample_rate(cpal::SampleRate(TARGET_SAMPLE_RATE)))
-        .or_else(|| {
+    pref.iter()
+        .find_map(|&f| {
             configs
                 .iter()
-                .find(|c| fmt(I16)(c))
-                .or_else(|| configs.iter().find(|c| fmt(F32)(c)))
-                .or_else(|| configs.iter().find(|c| fmt(U16)(c)))
+                .find(|c| c.sample_format() == f && supports_16k(c))
+        })
+        .map(|c| c.with_sample_rate(cpal::SampleRate(TARGET_SAMPLE_RATE)))
+        .or_else(|| {
+            pref.iter()
+                .find_map(|&f| configs.iter().find(|c| c.sample_format() == f))
                 .or(configs.first())
                 .map(|c| c.with_max_sample_rate())
-        });
-
-    pick.ok_or_else(|| AppError::Audio("无法找到合适的音频输入配置".into()))
+        })
+        .ok_or_else(|| AppError::Audio("无法找到合适的音频输入配置".into()))
 }
 
 pub fn list_input_devices_sync(
@@ -276,11 +271,32 @@ pub fn list_input_devices_sync(
         })
         .collect();
 
-    devices.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    devices.sort_by_key(|a| a.name.to_lowercase());
     Ok(InputDeviceListPayload {
         devices,
         selected_device_name,
     })
+}
+
+fn mix_capped<T: Copy>(
+    data: &[T],
+    channels: usize,
+    out: &mut Vec<i16>,
+    cap: usize,
+    mono: impl Fn(T) -> i16,
+    avg: impl Fn(&[T]) -> i16,
+) {
+    let chans = channels.max(1);
+    let take_frames = capped_frame_count(data.len(), channels, out.len(), cap);
+    if take_frames == 0 {
+        return;
+    }
+    let limited = &data[..take_frames * chans];
+    if chans <= 1 {
+        out.extend(limited.iter().map(|&s| mono(s)));
+    } else {
+        out.extend(limited.chunks_exact(chans).map(avg));
+    }
 }
 
 pub(crate) fn mix_to_mono_capped_i16(
@@ -298,10 +314,11 @@ pub(crate) fn mix_to_mono_capped_i16(
     if chans <= 1 {
         out.extend_from_slice(limited);
     } else {
-        out.extend(limited.chunks_exact(chans).map(|frame| {
-            let sum: i32 = frame.iter().map(|&s| s as i32).sum();
-            (sum / chans as i32) as i16
-        }));
+        out.extend(
+            limited
+                .chunks_exact(chans)
+                .map(|f| (f.iter().map(|&s| s as i32).sum::<i32>() / chans as i32) as i16),
+        );
     }
 }
 
@@ -311,21 +328,10 @@ pub(crate) fn mix_to_mono_capped_f32(
     out: &mut Vec<i16>,
     cap: usize,
 ) {
-    let chans = channels.max(1);
-    let take_frames = capped_frame_count(data.len(), channels, out.len(), cap);
-    if take_frames == 0 {
-        return;
-    }
-    let limited = &data[..take_frames * chans];
-    if chans <= 1 {
-        out.extend(limited.iter().map(|&s| f32_to_i16(s)));
-    } else {
-        out.extend(
-            limited
-                .chunks_exact(chans)
-                .map(|frame| f32_to_i16(frame.iter().sum::<f32>() / chans as f32)),
-        );
-    }
+    let chans = channels.max(1) as f32;
+    mix_capped(data, channels, out, cap, f32_to_i16, |f| {
+        f32_to_i16(f.iter().sum::<f32>() / chans)
+    });
 }
 
 pub(crate) fn mix_to_mono_capped_u16(
@@ -334,20 +340,10 @@ pub(crate) fn mix_to_mono_capped_u16(
     out: &mut Vec<i16>,
     cap: usize,
 ) {
-    let chans = channels.max(1);
-    let take_frames = capped_frame_count(data.len(), channels, out.len(), cap);
-    if take_frames == 0 {
-        return;
-    }
-    let limited = &data[..take_frames * chans];
-    if chans <= 1 {
-        out.extend(limited.iter().map(|&s| u16_to_i16(s)));
-    } else {
-        out.extend(limited.chunks_exact(chans).map(|frame| {
-            let sum: u64 = frame.iter().map(|&s| s as u64).sum();
-            u16_to_i16((sum / chans as u64) as u16)
-        }));
-    }
+    let chans = channels.max(1) as u64;
+    mix_capped(data, channels, out, cap, u16_to_i16, |f| {
+        u16_to_i16((f.iter().map(|&s| s as u64).sum::<u64>() / chans) as u16)
+    });
 }
 
 const WAVEFORM_BAR_COUNT: usize = 9;
@@ -461,42 +457,34 @@ pub fn spawn_audio_capture_thread(
             );
 
             let err_cb = |e: cpal::StreamError| log::error!("音频流错误: {}", e);
-            let stop_cb = stop.clone();
-
-            let mk_i16 = {
-                let buf = samples.clone();
-                let stop = stop_cb.clone();
+            let make_cb = |mix: fn(&[i16], usize, &mut Vec<i16>, usize)| {
+                let (buf, stop) = (samples.clone(), stop.clone());
                 move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
+                    if !stop.load(Ordering::Relaxed) {
+                        let mut locked = buf.lock();
+                        warn_if_record_cap_reached(locked.len());
+                        mix(data, channels, &mut locked, MAX_RECORD_SAMPLES);
                     }
-                    let mut locked = buf.lock();
-                    warn_if_record_cap_reached(locked.len());
-                    mix_to_mono_capped_i16(data, channels, &mut locked, MAX_RECORD_SAMPLES);
                 }
             };
-            let mk_f32 = {
-                let buf = samples.clone();
-                let stop = stop_cb.clone();
+            let make_f32 = {
+                let (buf, stop) = (samples.clone(), stop.clone());
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
+                    if !stop.load(Ordering::Relaxed) {
+                        let mut locked = buf.lock();
+                        warn_if_record_cap_reached(locked.len());
+                        mix_to_mono_capped_f32(data, channels, &mut locked, MAX_RECORD_SAMPLES);
                     }
-                    let mut locked = buf.lock();
-                    warn_if_record_cap_reached(locked.len());
-                    mix_to_mono_capped_f32(data, channels, &mut locked, MAX_RECORD_SAMPLES);
                 }
             };
-            let mk_u16 = {
-                let buf = samples.clone();
-                let stop = stop_cb.clone();
+            let make_u16 = {
+                let (buf, stop) = (samples.clone(), stop.clone());
                 move |data: &[u16], _: &cpal::InputCallbackInfo| {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
+                    if !stop.load(Ordering::Relaxed) {
+                        let mut locked = buf.lock();
+                        warn_if_record_cap_reached(locked.len());
+                        mix_to_mono_capped_u16(data, channels, &mut locked, MAX_RECORD_SAMPLES);
                     }
-                    let mut locked = buf.lock();
-                    warn_if_record_cap_reached(locked.len());
-                    mix_to_mono_capped_u16(data, channels, &mut locked, MAX_RECORD_SAMPLES);
                 }
             };
 
@@ -505,9 +493,9 @@ pub fn spawn_audio_capture_thread(
                 config,
                 sample_format,
                 err_cb,
-                mk_i16,
-                mk_f32,
-                mk_u16
+                make_cb(mix_to_mono_capped_i16),
+                make_f32,
+                make_u16
             ) {
                 Ok(s) => s,
                 Err(e) => {

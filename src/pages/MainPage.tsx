@@ -21,15 +21,7 @@ export default function MainPage({ onNavigate, animClass = "", pendingView = nul
   pendingView?: "main" | "settings" | "history" | null;
 }) {
   const { t } = useTranslation();
-  const {
-    isStarting, isRecording, isProcessing, polishStage, startRecording, stopRecording, cancelPolish,
-    recordingError, transcriptionResult, originalAsrText, editBaselineText, setEditBaselineText, setTranscriptionResult, polishAuditWarning,
-    durationSec, charCount, detectedLanguage, editGrabStatus, timing, history, recordingMode, stage, isReady,
-    device, gpuName, downloadProgress, downloadMessage,
-    isDownloading, modelError, hotkeyDisplay,
-    downloadModels: triggerDownload, cancelDownload, retryModel,
-  } = useRecordingContext();
-
+  const ctx = useRecordingContext();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [errorDismissed, setErrorDismissed] = useState(false);
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => readLocalStorage(ONBOARDING_DISMISSED_KEY) === "true");
@@ -40,220 +32,130 @@ export default function MainPage({ onNavigate, animClass = "", pendingView = nul
 
   useLayoutEffect(() => {
     const root = resultsRef.current;
-    const current = history[0];
+    const current = ctx.history[0];
     const card = root?.querySelector<HTMLElement>(".result-card");
-    if (!root || !card || !current || current.text !== transcriptionResult) return;
-    const previous = previousResult.current;
-    if (previous && previous.id !== current.id && !prefersReducedMotion()) {
-      const oldItem = Array.from(root.querySelectorAll<HTMLElement>(".history-item"))
-        .find((item) => item.dataset.historyId === previous.id);
-      if (oldItem?.animate) {
-        oldItem.animate([
-          { transform: `translateY(${previous.top - oldItem.getBoundingClientRect().top}px)`, opacity: 0.5 },
-          { transform: "translateY(0)", opacity: 1 },
-        ], { duration: 220, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
-      }
+    if (!root || !card || !current || current.text !== ctx.transcriptionResult) return;
+    const prev = previousResult.current;
+    if (prev && prev.id !== current.id && !prefersReducedMotion()) {
+      const oldItem = Array.from(root.querySelectorAll<HTMLElement>(".history-item")).find((i) => i.dataset.historyId === prev.id);
+      oldItem?.animate?.([{ transform: `translateY(${prev.top - oldItem.getBoundingClientRect().top}px)`, opacity: 0.5 }, { transform: "translateY(0)", opacity: 1 }], { duration: 220, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
       card.querySelector("textarea")?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: "ease-out" });
     }
     previousResult.current = { id: current.id, top: card.getBoundingClientRect().top };
-  }, [history, transcriptionResult]);
+  }, [ctx.history, ctx.transcriptionResult]);
 
-  useEffect(() => { setErrorDismissed(false); }, [recordingError, modelError]);
-
+  useEffect(() => { setErrorDismissed(false); }, [ctx.recordingError, ctx.modelError]);
   useEffect(() => {
-    if (transcriptionResult && !onboardingDismissed) {
-      setOnboardingDismissed(true);
-      writeLocalStorage(ONBOARDING_DISMISSED_KEY, "true");
+    if (ctx.transcriptionResult && !onboardingDismissed) {
+      setOnboardingDismissed(true); writeLocalStorage(ONBOARDING_DISMISSED_KEY, "true");
     }
-  }, [transcriptionResult, onboardingDismissed]);
+  }, [ctx.transcriptionResult, onboardingDismissed]);
   useEffect(() => () => { if (copyTimerRef.current) clearTimeout(copyTimerRef.current); }, []);
 
-  const pageContentClass = `page-content ${animClass || ""}`.trim();
-
-  const correctionSubmit = useDebouncedCallback((previousText: string, nextText: string, rawOriginalText: string | null) => {
-    submitUserCorrection(previousText, nextText, rawOriginalText)
-      .then(() => toast.success(t("toast.correctionRecorded"), { duration: 1500 }))
-      .catch(() => toast.error(t("toast.correctionFailed")));
+  const correctionSubmit = useDebouncedCallback((prev: string, next: string, raw: string | null) => {
+    submitUserCorrection(prev, next, raw).then(() => toast.success(t("toast.correctionRecorded"), { duration: 1500 })).catch(() => toast.error(t("toast.correctionFailed")));
   }, 900, { onUnmount: "flush" });
 
   const handleCopy = useCallback(async (text: string, id: string) => {
     try {
-      await copyToClipboard(text);
-      setCopiedId(id);
-      toast.success(t("common.copiedToClipboard"));
+      await copyToClipboard(text); setCopiedId(id); toast.success(t("common.copiedToClipboard"));
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        setCopiedId(null);
-        copyTimerRef.current = null;
-      }, 1500);
-    } catch {
-      toast.error(t("common.copyFailed"));
-    }
+      copyTimerRef.current = setTimeout(() => { setCopiedId(null); copyTimerRef.current = null; }, 1500);
+    } catch { toast.error(t("common.copyFailed")); }
   }, [t]);
 
-  const handleDraftChange = useCallback((newText: string) => {
-    setTranscriptionResult(newText);
-  }, [setTranscriptionResult]);
-
   const handleTextChange = useCallback((newText: string) => {
-    if (recordingMode !== "dictation") {
-      setTranscriptionResult(newText);
-      return;
+    if (ctx.recordingMode !== "dictation") { ctx.setTranscriptionResult(newText); return; }
+    if (ctx.editBaselineText && newText !== ctx.editBaselineText) {
+      const prevText = ctx.editBaselineText;
+      ctx.setEditBaselineText(newText); ctx.setTranscriptionResult(newText);
+      correctionSubmit.schedule(prevText, newText, ctx.originalAsrText);
     }
-    if (editBaselineText && newText !== editBaselineText) {
-      const prevText = editBaselineText;
-      setEditBaselineText(newText);
-      setTranscriptionResult(newText);
-      correctionSubmit.schedule(prevText, newText, originalAsrText);
-    }
-  }, [
-    correctionSubmit,
-    editBaselineText,
-    originalAsrText,
-    recordingMode,
-    setTranscriptionResult,
-    setEditBaselineText,
-  ]);
+  }, [correctionSubmit, ctx]);
 
-  const flushPendingEditAndNavigate = useCallback((target: "main" | "settings" | "history") => {
+  const flushAndNavigate = useCallback((target: "main" | "settings" | "history") => {
     const active = document.activeElement;
-    if (active instanceof HTMLElement && (active.isContentEditable || active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement)) {
-      active.blur();
-    }
+    if (active instanceof HTMLElement && (active.isContentEditable || active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement)) active.blur();
     correctionSubmit.flush();
     onNavigate(target);
   }, [correctionSubmit, onNavigate]);
 
   const handleToggleRecording = useCallback(() => {
-    if (!isReady) return;
-    if (isStarting || isRecording) {
-      stopRecording();
-    } else {
-      startRecording();
-    }
-  }, [isReady, isStarting, isRecording, stopRecording, startRecording]);
+    if (!ctx.isReady) return;
+    if (ctx.isStarting || ctx.isRecording) void ctx.stopRecording();
+    else void ctx.startRecording();
+  }, [ctx]);
 
   return (
     <div className="page-root main-page">
       <TitleBar
         title={t("app.title")}
-        leftAction={
+        leftAction={(
           <div className="title-bar-cluster">
-            <button aria-label={t("historyPage.open")} aria-busy={pendingView === "history"} className="icon-btn plain" onClick={() => flushPendingEditAndNavigate("history")}>
-              <HistoryIcon size={13} strokeWidth={1.5} />
-            </button>
-            <button aria-label={t("common.settings")} aria-busy={pendingView === "settings"} className="icon-btn plain icon-btn-gear" onClick={() => flushPendingEditAndNavigate("settings")}>
-              <Settings size={13} strokeWidth={1.5} />
-            </button>
+            <button aria-label={t("historyPage.open")} aria-busy={pendingView === "history"} className="icon-btn plain" onClick={() => flushAndNavigate("history")}><HistoryIcon size={13} strokeWidth={1.5} /></button>
+            <button aria-label={t("common.settings")} aria-busy={pendingView === "settings"} className="icon-btn plain icon-btn-gear" onClick={() => flushAndNavigate("settings")}><Settings size={13} strokeWidth={1.5} /></button>
           </div>
-        }
-        rightActions={
+        )}
+        rightActions={(
           <>
-            <button aria-label={t("common.minimize")} className="icon-btn" onClick={() => getCurrentWindow().minimize()}>
-              <Minus size={12} strokeWidth={1.5} />
-            </button>
-            <button aria-label={t("common.close")} className="icon-btn" onClick={() => hideMainWindow()}>
-              <X size={12} strokeWidth={1.5} />
-            </button>
+            <button aria-label={t("common.minimize")} className="icon-btn" onClick={() => getCurrentWindow().minimize()}><Minus size={12} strokeWidth={1.5} /></button>
+            <button aria-label={t("common.close")} className="icon-btn" onClick={() => hideMainWindow()}><X size={12} strokeWidth={1.5} /></button>
           </>
-        }
+        )}
       />
-
-      <div className={pageContentClass} style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
+      <div className={`page-content ${animClass}`.trim()} style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
         <div className="recording-zone" style={{ padding: `24px ${PADDING}px 18px` }}>
           <StatusIndicator
-            stage={stage}
-            isReady={isReady}
-            isStarting={isStarting}
-            isRecording={isRecording}
-            isProcessing={isProcessing}
-            polishStage={polishStage}
-            device={device}
-            gpuName={gpuName}
-            downloadProgress={downloadProgress}
-            downloadMessage={downloadMessage}
-            isDownloading={isDownloading}
-            downloadModels={triggerDownload}
-            cancelDownload={cancelDownload}
-            onUseOriginal={recordingMode === "dictation" ? cancelPolish : undefined}
+            stage={ctx.stage} isReady={ctx.isReady} isStarting={ctx.isStarting} isRecording={ctx.isRecording}
+            isProcessing={ctx.isProcessing} polishStage={ctx.polishStage} device={ctx.device} gpuName={ctx.gpuName}
+            downloadProgress={ctx.downloadProgress} downloadMessage={ctx.downloadMessage} isDownloading={ctx.isDownloading}
+            downloadModels={ctx.downloadModels} cancelDownload={ctx.cancelDownload}
+            onUseOriginal={ctx.recordingMode === "dictation" ? ctx.cancelPolish : undefined}
           >
-            <RecordingButton
-              isStarting={isStarting}
-              isRecording={isRecording}
-              isProcessing={isProcessing}
-              isReady={isReady}
-              onToggle={handleToggleRecording}
-            />
+            <RecordingButton isStarting={ctx.isStarting} isRecording={ctx.isRecording} isProcessing={ctx.isProcessing} isReady={ctx.isReady} onToggle={handleToggleRecording} />
           </StatusIndicator>
         </div>
 
-        {(recordingError || modelError) && !errorDismissed && (
+        {(ctx.recordingError || ctx.modelError) && !errorDismissed && (
           <div className="error-section animate-shake" style={{ margin: `0 ${PADDING}px 8px` }}>
             <div className="error-banner">
               <div className="error-banner-inner">
-                <p className="settings-error" style={{ lineHeight: 1.6, flex: 1 }}>{recordingError || modelError}</p>
-                <button onClick={() => setErrorDismissed(true)} aria-label={t("common.close")} className="error-dismiss-btn">
-                  <X size={12} />
-                </button>
+                <p className="settings-error" style={{ lineHeight: 1.6, flex: 1 }}>{ctx.recordingError || ctx.modelError}</p>
+                <button onClick={() => setErrorDismissed(true)} aria-label={t("common.close")} className="error-dismiss-btn"><X size={12} /></button>
               </div>
-              {stage === "error" && <button onClick={retryModel} className="error-retry-link">{t("common.retry")}</button>}
+              {ctx.stage === "error" && <button onClick={ctx.retryModel} className="error-retry-link">{t("common.retry")}</button>}
             </div>
           </div>
         )}
 
         <div ref={resultsRef} className="results-area" style={{ padding: `12px ${PADDING}px 12px` }}>
-          {polishAuditWarning && (
+          {ctx.polishAuditWarning && (
             <div className="polish-audit-notice" role="status">
               <p>{t("settings.jevAuditWarning")}</p>
-              {originalAsrText && <details><summary>{t("settings.jevAuditOriginal")}</summary><p>{originalAsrText}</p></details>}
+              {ctx.originalAsrText && <details><summary>{t("settings.jevAuditOriginal")}</summary><p>{ctx.originalAsrText}</p></details>}
             </div>
           )}
           <TranscriptionResult
-            text={transcriptionResult}
-            originalText={editBaselineText}
-            isProcessing={isProcessing}
-            processingLabel={polishStage ? t(`status.${polishStage}`) : undefined}
-            copiedId={copiedId}
-            onCopy={handleCopy}
-            onDraftChange={handleDraftChange}
-            onTextChange={handleTextChange}
-            durationSec={durationSec}
-            charCount={charCount}
-            detectedLanguage={detectedLanguage}
-            editGrabStatus={editGrabStatus}
-            timing={timing}
+            text={ctx.transcriptionResult} originalText={ctx.editBaselineText} isProcessing={ctx.isProcessing}
+            processingLabel={ctx.polishStage ? t(`status.${ctx.polishStage}`) : undefined}
+            copiedId={copiedId} onCopy={handleCopy} onDraftChange={ctx.setTranscriptionResult} onTextChange={handleTextChange}
+            durationSec={ctx.durationSec} charCount={ctx.charCount} detectedLanguage={ctx.detectedLanguage}
+            editGrabStatus={ctx.editGrabStatus} timing={ctx.timing}
           />
-          <TranscriptionHistory
-            history={history}
-            currentResult={transcriptionResult}
-            copiedId={copiedId}
-            onCopy={handleCopy}
-          />
-          {!onboardingDismissed && !transcriptionResult && !isProcessing && isReady && history.length === 0 && (
+          <TranscriptionHistory history={ctx.history} currentResult={ctx.transcriptionResult} copiedId={copiedId} onCopy={handleCopy} />
+          {!onboardingDismissed && !ctx.transcriptionResult && !ctx.isProcessing && ctx.isReady && ctx.history.length === 0 && (
             <div className="result-card result-card-first animate-fade-in">
-                <div className="result-card-header">
-                  <span className="result-card-title">
-                    <span className="result-dot" />
-                    {t("main.quickStart")}
-                  </span>
-                  <button
-                    aria-label={t("common.close")}
-                    className="icon-btn icon-btn-sm"
-                    onClick={() => {
-                      setOnboardingDismissed(true);
-                      writeLocalStorage(ONBOARDING_DISMISSED_KEY, "true");
-                    }}
-                  >
-                    <X size={12} strokeWidth={1.5} />
-                  </button>
-                </div>
-                <div className="onboarding-body">
-                  <p>
-                    {t("main.pressHotkey")} <strong className="onboarding-accent">{hotkeyDisplay}</strong> {isToggleMode ? t("main.hotkeyHintToggle") : t("main.hotkeyHintHold")}
-                  </p>
-                  <p>{t("main.autoInputHint")}</p>
-                  <p>{t("main.settingsHint")}</p>
-                </div>
+              <div className="result-card-header">
+                <span className="result-card-title"><span className="result-dot" />{t("main.quickStart")}</span>
+                <button aria-label={t("common.close")} className="icon-btn icon-btn-sm" onClick={() => { setOnboardingDismissed(true); writeLocalStorage(ONBOARDING_DISMISSED_KEY, "true"); }}>
+                  <X size={12} strokeWidth={1.5} />
+                </button>
+              </div>
+              <div className="onboarding-body">
+                <p>{t("main.pressHotkey")} <strong className="onboarding-accent">{ctx.hotkeyDisplay}</strong> {t(isToggleMode ? "main.hotkeyHintToggle" : "main.hotkeyHintHold")}</p>
+                <p>{t("main.autoInputHint")}</p>
+                <p>{t("main.settingsHint")}</p>
+              </div>
             </div>
           )}
         </div>

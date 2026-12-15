@@ -216,7 +216,17 @@ pub fn run() {
                     .is_some()
                 {
                     log::info!("已从密钥环加载 OpenAI Codex OAuth 会话");
-                    spawn_openai_codex_oauth_prewarm(app_handle.clone());
+                    spawn_oauth_prewarm(
+                        app_handle.clone(),
+                        "OpenAI Codex OAuth",
+                        |app| async move {
+                            services::codex_oauth_service::prewarm_runtime_session(
+                                &app,
+                                app.state::<AppState>().inner(),
+                            )
+                            .await
+                        },
+                    );
                 }
                 if services::grok_build_oauth_service::sync_runtime_session(
                     &app_handle,
@@ -225,7 +235,13 @@ pub fn run() {
                 .is_some()
                 {
                     log::info!("已从密钥环加载 Grok Build OAuth 会话");
-                    spawn_grok_build_oauth_prewarm(app_handle.clone());
+                    spawn_oauth_prewarm(app_handle.clone(), "Grok Build OAuth", |app| async move {
+                        services::grok_build_oauth_service::prewarm_runtime_session(
+                            &app,
+                            app.state::<AppState>().inner(),
+                        )
+                        .await
+                    });
                 }
             }
 
@@ -406,61 +422,30 @@ pub fn run() {
 }
 
 fn mark_setup_once() -> bool {
-    use std::sync::Once;
-
-    static SETUP_ONCE: Once = Once::new();
-    let mut first_run = false;
-    SETUP_ONCE.call_once(|| {
-        first_run = true;
-    });
-    first_run
+    static SETUP_ONCE: std::sync::Once = std::sync::Once::new();
+    let mut first = false;
+    SETUP_ONCE.call_once(|| first = true);
+    first
 }
 
 fn spawn_funasr_startup(app_handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let engine = utils::paths::read_engine_config();
         let state = app_handle.state::<AppState>();
-
         if utils::paths::is_online_engine(&engine) {
-            let has_key = !state.read_online_asr_api_key().is_empty();
-            state.set_funasr_ready(has_key);
-            let label = match engine.as_str() {
-                "alibaba-asr" => "Alibaba DashScope",
-                _ => "GLM-ASR",
-            };
-            let _ = app_handle.emit(
-                "funasr-status",
-                serde_json::json!({
-                    "status": if has_key { "ready" } else { "need_api_key" },
-                    "message": if has_key {
-                        format!("{} 在线服务就绪", label)
-                    } else {
-                        format!("请配置 {} API Key", label)
-                    },
-                    "device": "cloud",
-                    "gpu_name": serde_json::Value::Null,
-                    "models_present": true,
-                    "missing_models": [],
-                }),
+            let has_key = commands::funasr::sync_online_engine_status(
+                &app_handle,
+                state.inner(),
+                &engine,
+                false,
             );
-            log::info!(
-                "在线引擎 {}，跳过 Python 启动 (has_key={})",
-                engine,
-                has_key
-            );
+            log::info!("在线引擎 {engine}，跳过 Python 启动 (has_key={has_key})");
             return;
         }
-
         log::info!("正在后台启动 FunASR 服务器...");
         if let Err(err) = services::funasr_service::start_server(&app_handle, state.inner()).await {
-            log::error!("FunASR 服务器启动失败: {}", err);
-            let _ = app_handle.emit(
-                "funasr-status",
-                serde_json::json!({
-                    "status": "error",
-                    "message": format!("FunASR 启动失败: {}", err),
-                }),
-            );
+            log::error!("FunASR 服务器启动失败: {err}");
+            let _ = app_handle.emit("funasr-status", serde_json::json!({ "status": "error", "message": format!("FunASR 启动失败: {err}") }));
         }
     });
 }
@@ -470,98 +455,59 @@ fn spawn_subtitle_prewarm(app_handle: tauri::AppHandle) {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         match commands::window::create_subtitle_window(app_handle).await {
             Ok(_) => log::info!("字幕窗口预创建成功"),
-            Err(err) => log::warn!("字幕窗口预创建失败（首次录音会重试）: {}", err),
+            Err(err) => log::warn!("字幕窗口预创建失败（首次录音会重试）: {err}"),
         }
     });
 }
 
-fn spawn_openai_codex_oauth_prewarm(app_handle: tauri::AppHandle) {
+fn spawn_oauth_prewarm<F, Fut>(app_handle: tauri::AppHandle, label: &'static str, prewarm: F)
+where
+    F: FnOnce(tauri::AppHandle) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send,
+{
     tauri::async_runtime::spawn(async move {
-        let state = app_handle.state::<AppState>();
-        if let Err(err) =
-            services::codex_oauth_service::prewarm_runtime_session(&app_handle, state.inner()).await
-        {
-            log::warn!("OpenAI Codex OAuth 启动预热失败: {}", err);
-        }
-    });
-}
-
-fn spawn_grok_build_oauth_prewarm(app_handle: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let state = app_handle.state::<AppState>();
-        if let Err(err) =
-            services::grok_build_oauth_service::prewarm_runtime_session(&app_handle, state.inner())
-                .await
-        {
-            log::warn!("Grok Build OAuth 启动预热失败: {}", err);
+        if let Err(err) = prewarm(app_handle).await {
+            log::warn!("{label} 启动预热失败: {err}");
         }
     });
 }
 
 fn spawn_profile_maintenance(app_handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        const HOT_WORD_CLEANUP_INTERVAL_SECS: u64 = 24 * 60 * 60;
-        log::info!(
-            "已启动定期热词清理任务，周期 {} 秒",
-            HOT_WORD_CLEANUP_INTERVAL_SECS
-        );
-
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
-            HOT_WORD_CLEANUP_INTERVAL_SECS,
-        ));
+        const INTERVAL_SECS: u64 = 24 * 60 * 60;
+        log::info!("已启动定期热词清理任务，周期 {INTERVAL_SECS} 秒");
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(INTERVAL_SECS));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
         loop {
             interval.tick().await;
-
-            let should_save_profile = {
-                let state = app_handle.state::<AppState>();
-                let cleanup = state.update_profile_mut(services::profile_service::cleanup_profile);
-                if cleanup.removed_hot_words > 0 || cleanup.removed_corrections > 0 {
-                    log::info!(
-                        "定期画像清理完成：热词移除 {} 条，纠错移除 {} 条",
-                        cleanup.removed_hot_words,
-                        cleanup.removed_corrections
-                    );
-                    true
-                } else {
-                    false
-                }
-            };
-
-            if should_save_profile {
-                let state = app_handle.state::<AppState>();
+            let state = app_handle.state::<AppState>();
+            let cleanup = state.update_profile_mut(services::profile_service::cleanup_profile);
+            if cleanup.removed_hot_words > 0 || cleanup.removed_corrections > 0 {
+                log::info!(
+                    "定期画像清理完成：热词移除 {} 条，纠错移除 {} 条",
+                    cleanup.removed_hot_words,
+                    cleanup.removed_corrections
+                );
                 if let Err(err) = services::profile_service::save_profile_async(state.inner()).await
                 {
-                    log::warn!("定期热词清理后保存用户画像失败: {}", err);
+                    log::warn!("定期热词清理后保存用户画像失败: {err}");
                 }
             }
-
-            let should_validate = {
-                let state = app_handle.state::<AppState>();
-                state.with_profile(|p| {
-                    if !p.correction_validation_enabled {
-                        return false;
-                    }
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    now.saturating_sub(p.last_correction_validation)
-                        >= HOT_WORD_CLEANUP_INTERVAL_SECS
-                })
-            };
-
+            let should_validate = state.with_profile(|p| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                p.correction_validation_enabled
+                    && now.saturating_sub(p.last_correction_validation) >= INTERVAL_SECS
+            });
             if should_validate {
-                let state = app_handle.state::<AppState>();
                 match commands::profile::run_correction_validation(&app_handle, state.inner()).await
                 {
                     Ok(removed) if removed > 0 => {
-                        log::info!("定期 LLM 纠错审核完成：删除 {} 条", removed);
+                        log::info!("定期 LLM 纠错审核完成：删除 {removed} 条")
                     }
-                    Err(err) => {
-                        log::warn!("定期 LLM 纠错审核失败: {}", err);
-                    }
+                    Err(err) => log::warn!("定期 LLM 纠错审核失败: {err}"),
                     _ => {}
                 }
             }
@@ -590,27 +536,18 @@ fn hide_main_window(app: &tauri::AppHandle) {
 fn stop_funasr_on_exit(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     services::audio_service::stop_microphone_level_monitor(state.inner());
-
     if let Some(recording) = state.recording.recording.lock().take() {
-        match recording {
-            RecordingSlot::Starting(s) => {
-                s.stop_flag
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                s.stop_notify.notify_waiters();
-            }
-            RecordingSlot::Active(s) => {
-                s.stop_flag
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                s.stop_notify.notify_waiters();
-                if let Some(task) = s.interim_task {
-                    task.abort();
-                }
-            }
+        let (stop_flag, stop_notify, interim) = match recording {
+            RecordingSlot::Starting(s) => (s.stop_flag, s.stop_notify, None),
+            RecordingSlot::Active(s) => (s.stop_flag, s.stop_notify, s.interim_task),
+        };
+        stop_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        stop_notify.notify_waiters();
+        if let Some(task) = interim {
+            task.abort();
         }
     }
-
     let funasr_process = state.engine.funasr_process.clone();
-
     tauri::async_runtime::block_on(async {
         match tokio::time::timeout(std::time::Duration::from_secs(2), funasr_process.lock()).await {
             Ok(mut guard) => {
@@ -624,9 +561,7 @@ fn stop_funasr_on_exit(app: &tauri::AppHandle) {
                     .await;
                 }
             }
-            Err(_) => {
-                log::warn!("退出时获取 FunASR 进程锁超时，进程可能未被清理");
-            }
+            Err(_) => log::warn!("退出时获取 FunASR 进程锁超时，进程可能未被清理"),
         }
     });
 }
@@ -635,23 +570,20 @@ fn setup_system_tray(app_handle: &tauri::AppHandle) -> Result<(), Box<dyn std::e
     use tauri::menu::{MenuBuilder, MenuItemBuilder};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     use tauri::Listener;
-
     let scale = app_handle
         .primary_monitor()
         .ok()
         .flatten()
-        .map_or(1.0, |monitor| monitor.scale_factor());
+        .map_or(1.0, |m| m.scale_factor());
     let icon_size = tray_icon::size_for_scale(scale);
-
-    let show_item = MenuItemBuilder::with_id("show", "显示主窗口").build(app_handle)?;
-    let hide_item = MenuItemBuilder::with_id("hide", "隐藏主窗口").build(app_handle)?;
-    let quit_item = MenuItemBuilder::with_id("quit", "退出").build(app_handle)?;
+    let show = MenuItemBuilder::with_id("show", "显示主窗口").build(app_handle)?;
+    let hide = MenuItemBuilder::with_id("hide", "隐藏主窗口").build(app_handle)?;
+    let quit = MenuItemBuilder::with_id("quit", "退出").build(app_handle)?;
     let menu = MenuBuilder::new(app_handle)
-        .item(&show_item)
-        .item(&hide_item)
-        .item(&quit_item)
+        .item(&show)
+        .item(&hide)
+        .item(&quit)
         .build()?;
-
     let _tray = TrayIconBuilder::with_id("main-tray")
         .icon(tray_icon::image(icon_size, false))
         .tooltip("轻语 Whisper - 语音转文字")
@@ -677,21 +609,19 @@ fn setup_system_tray(app_handle: &tauri::AppHandle) -> Result<(), Box<dyn std::e
             }
         })
         .build(app_handle)?;
-
     let app = app_handle.clone();
     app_handle.listen("recording-state", move |_| {
         let recording = app
             .state::<AppState>()
             .recording
             .snapshot()
-            .is_some_and(|snapshot| snapshot.phase == state::RecordingPhase::Recording);
+            .is_some_and(|s| s.phase == state::RecordingPhase::Recording);
         if let Some(tray) = app.tray_by_id("main-tray") {
-            if let Err(error) = tray.set_icon(Some(tray_icon::image(icon_size, recording))) {
-                log::warn!("更新托盘录音图标失败: {error}");
+            if let Err(e) = tray.set_icon(Some(tray_icon::image(icon_size, recording))) {
+                log::warn!("更新托盘录音图标失败: {e}");
             }
         }
     });
-
     Ok(())
 }
 

@@ -12,23 +12,25 @@ const MAX_CHAT_INITIAL_RESPONSE_CHARS: usize = 12_000;
 const MAX_CHAT_CONTEXT_CHARS: usize = 24_000;
 const ASSISTANT_RETRY_TIMEOUT_SECS: u64 = 180;
 
+fn trim_non_empty(value: Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
 #[tauri::command]
 pub async fn set_assistant_hotkey(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     shortcut: Option<String>,
 ) -> Result<(), String> {
-    let normalized = shortcut
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-
+    let normalized = trim_non_empty(shortcut);
     crate::commands::hotkey::register_assistant_hotkey_inner(app_handle, normalized.clone())
-        .map_err(|err| err.to_string())?;
-
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.assistant_hotkey = normalized;
+        .map_err(|e| e.to_string())?;
+    profile_service::update_profile_and_schedule(state.inner(), |p| {
+        p.assistant_hotkey = normalized
     });
     Ok(())
 }
@@ -38,14 +40,9 @@ pub async fn set_assistant_system_prompt(
     state: tauri::State<'_, AppState>,
     prompt: Option<String>,
 ) -> Result<(), String> {
-    let prompt = prompt
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.assistant_system_prompt = prompt;
+    let prompt = trim_non_empty(prompt);
+    profile_service::update_profile_and_schedule(state.inner(), |p| {
+        p.assistant_system_prompt = prompt
     });
     Ok(())
 }
@@ -55,8 +52,8 @@ pub async fn set_assistant_screen_context_enabled(
     state: tauri::State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.set_screen_context_enabled(enabled);
+    profile_service::update_profile_and_schedule(state.inner(), |p| {
+        p.set_screen_context_enabled(enabled);
     });
     Ok(())
 }

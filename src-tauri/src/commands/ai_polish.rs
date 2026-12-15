@@ -91,10 +91,7 @@ pub async fn set_ai_polish_screen_context_enabled(
     state: tauri::State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.set_screen_context_enabled(enabled);
-    });
-    Ok(())
+    set_screen_context_enabled(state, enabled).await
 }
 
 #[tauri::command]
@@ -102,8 +99,8 @@ pub async fn set_screen_context_enabled(
     state: tauri::State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.set_screen_context_enabled(enabled);
+    profile_service::update_profile_and_schedule(state.inner(), |p| {
+        p.set_screen_context_enabled(enabled);
     });
     Ok(())
 }
@@ -135,10 +132,7 @@ enum ModelListFormat {
 
 impl ModelListFormat {
     fn is_codex(self) -> bool {
-        matches!(
-            self,
-            Self::CodexApi | Self::CodexChatgpt | Self::ChatgptPlan
-        )
+        !matches!(self, Self::Openai)
     }
 
     fn includes_codex_only_models(self) -> bool {
@@ -164,23 +158,17 @@ struct CachedCodexModels {
 
 static CODEX_MODELS_CACHE: OnceLock<Mutex<HashMap<String, CachedCodexModels>>> = OnceLock::new();
 const CODEX_MODELS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
-
 const CODEX_MODELS_CLIENT_VERSION: &str = "0.169.0";
 const CODEX_RELEASE_URL: &str = "https://registry.npmjs.org/@openai%2fcodex/latest";
 static CODEX_VERSION_CACHE: tokio::sync::Mutex<Option<(tokio::time::Instant, String)>> =
     tokio::sync::Mutex::const_new(None);
 
 fn catalog_version_or(previous: &str, release: Option<&str>) -> String {
-    let latest = release.and_then(|value| semver::Version::parse(value).ok());
-    let previous_version = semver::Version::parse(previous).expect("cached stable Codex version");
-    match latest {
-        Some(version)
-            if version.pre.is_empty() && version.build.is_empty() && version > previous_version =>
-        {
-            version.to_string()
-        }
-        _ => previous.to_owned(),
-    }
+    let prev = semver::Version::parse(previous).expect("cached stable Codex version");
+    release
+        .and_then(|v| semver::Version::parse(v).ok())
+        .filter(|v| v.pre.is_empty() && v.build.is_empty() && v > &prev)
+        .map_or_else(|| previous.to_owned(), |v| v.to_string())
 }
 
 async fn resolve_catalog_version(
@@ -189,7 +177,6 @@ async fn resolve_catalog_version(
     cache: &tokio::sync::Mutex<Option<(tokio::time::Instant, String)>>,
     ttl: Duration,
 ) -> String {
-    // Serialize release lookups across pickers. This cache contains only a public version.
     let mut cache = cache.lock().await;
     if let Some((checked_at, version)) = cache.as_ref() {
         if checked_at.elapsed() < ttl {
@@ -206,16 +193,13 @@ async fn resolve_catalog_version(
         .send()
         .await
     {
-        Ok(response) if response.status().is_success() => response.json::<Release>().await.ok(),
+        Ok(r) if r.status().is_success() => r.json::<Release>().await.ok(),
         _ => None,
     };
-    let previous = cache
+    let prev = cache
         .as_ref()
-        .map_or(CODEX_MODELS_CLIENT_VERSION, |(_, version)| version.as_str());
-    let version = catalog_version_or(
-        previous,
-        release.as_ref().map(|release| release.version.as_str()),
-    );
+        .map_or(CODEX_MODELS_CLIENT_VERSION, |(_, v)| v.as_str());
+    let version = catalog_version_or(prev, release.as_ref().map(|r| r.version.as_str()));
     *cache = Some((tokio::time::Instant::now(), version.clone()));
     version
 }
@@ -228,11 +212,13 @@ fn codex_models_cache_identity(token: &codex_oauth_service::ChatgptBearerToken) 
     token
         .account_id
         .as_deref()
-        .filter(|value| !value.trim().is_empty())
+        .filter(|v| !v.trim().is_empty())
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| {
-            let digest = Sha256::digest(token.access_token.as_bytes());
-            digest.iter().map(|byte| format!("{byte:02x}")).collect()
+            Sha256::digest(token.access_token.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
         })
 }
 
@@ -250,12 +236,9 @@ fn codex_models_cache_key(
 fn recent_codex_catalog(cache_key: &str, now: Instant) -> Option<CachedCodexModels> {
     let cache = codex_models_cache()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(|p| p.into_inner());
     let cached = cache.get(cache_key)?;
-    if now.duration_since(cached.fetched_at) > CODEX_MODELS_CACHE_TTL {
-        return None;
-    }
-    Some(cached.clone())
+    (now.duration_since(cached.fetched_at) <= CODEX_MODELS_CACHE_TTL).then(|| cached.clone())
 }
 
 fn cached_codex_models(
@@ -264,14 +247,14 @@ fn cached_codex_models(
     source_url: &str,
 ) -> Option<Vec<AiModelInfo>> {
     recent_codex_catalog(cache_key, now)
-        .filter(|cached| cached.source_url == source_url)
-        .map(|cached| cached.models)
+        .filter(|c| c.source_url == source_url)
+        .map(|c| c.models)
 }
 
 fn store_codex_models(cache_key: &str, models: &[AiModelInfo], source_url: &str) {
     codex_models_cache()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|p| p.into_inner())
         .insert(
             cache_key.to_string(),
             CachedCodexModels {
@@ -285,26 +268,23 @@ fn store_codex_models(cache_key: &str, models: &[AiModelInfo], source_url: &str)
 fn remove_cached_codex_models_for_identity(identity: &str) {
     let mut cache = codex_models_cache()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache.remove(&format!(
-        "{}:{identity}",
-        ModelListFormat::CodexApi.cache_partition()
-    ));
-    cache.remove(&format!(
-        "{}:{identity}",
-        ModelListFormat::CodexChatgpt.cache_partition()
-    ));
-    cache.remove(&format!("chatgpt-plan:{identity}"));
+        .unwrap_or_else(|p| p.into_inner());
+    for fmt in [
+        ModelListFormat::CodexApi,
+        ModelListFormat::CodexChatgpt,
+        ModelListFormat::ChatgptPlan,
+    ] {
+        cache.remove(&format!("{}:{identity}", fmt.cache_partition()));
+    }
 }
 
 fn oauth_models_source_url(format: ModelListFormat, version: &str) -> String {
-    let base_url = if format == ModelListFormat::ChatgptPlan {
+    let base = if format == ModelListFormat::ChatgptPlan {
         "https://api.openai.com/v1/models"
     } else {
         codex_oauth_service::CHATGPT_CODEX_MODELS_URL
     };
-
-    format!("{}?client_version={}", base_url, version)
+    format!("{base}?client_version={version}")
 }
 
 fn codex_models_headers(
@@ -312,12 +292,11 @@ fn codex_models_headers(
     version: &str,
 ) -> Result<reqwest::header::HeaderMap, String> {
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, USER_AGENT};
-
     let mut headers = HeaderMap::new();
     headers.insert(
         AUTHORIZATION,
         HeaderValue::from_str(&format!("Bearer {}", token.access_token))
-            .map_err(|err| format!("Codex 模型目录认证信息无效: {err}"))?,
+            .map_err(|e| format!("Codex 模型目录认证信息无效: {e}"))?,
     );
     headers.insert(
         HeaderName::from_static("originator"),
@@ -329,17 +308,12 @@ fn codex_models_headers(
     );
     headers.insert(
         HeaderName::from_static("version"),
-        HeaderValue::from_str(version).map_err(|err| format!("Codex 模型目录版本无效: {err}"))?,
+        HeaderValue::from_str(version).map_err(|e| format!("Codex 模型目录版本无效: {e}"))?,
     );
-    if let Some(account_id) = token
-        .account_id
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
+    if let Some(id) = token.account_id.as_deref().filter(|v| !v.trim().is_empty()) {
         headers.insert(
             HeaderName::from_static("chatgpt-account-id"),
-            HeaderValue::from_str(account_id)
-                .map_err(|err| format!("Codex 账户标识无效: {err}"))?,
+            HeaderValue::from_str(id).map_err(|e| format!("Codex 账户标识无效: {e}"))?,
         );
     }
     Ok(headers)
@@ -357,70 +331,63 @@ fn parse_models_payload(
 ) -> Result<Vec<AiModelInfo>, String> {
     match format {
         ModelListFormat::Openai => {
-            let mut models = payload["data"]
+            let mut models: Vec<_> = payload["data"]
                 .as_array()
                 .ok_or_else(|| "模型列表格式不正确：缺少 data 数组".to_string())?
                 .iter()
                 .filter_map(|item| {
                     let id = item["id"].as_str()?.trim();
-                    if id.is_empty() {
-                        return None;
-                    }
-                    Some(AiModelInfo {
+                    (!id.is_empty()).then(|| AiModelInfo {
                         id: id.to_string(),
                         display_name: None,
-                        owned_by: item["owned_by"].as_str().map(|value| value.to_string()),
+                        owned_by: item["owned_by"].as_str().map(str::to_string),
                     })
                 })
-                .collect::<Vec<_>>();
-            models.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+                .collect();
+            models.sort_by_key(|a| a.id.to_lowercase());
             models.dedup_by(|a, b| a.id == b.id);
             Ok(models)
         }
-        ModelListFormat::CodexApi
-        | ModelListFormat::CodexChatgpt
-        | ModelListFormat::ChatgptPlan => {
-            let mut models = payload["models"]
+        _ => {
+            let mut models: Vec<_> = payload["models"]
                 .as_array()
                 .ok_or_else(|| "Codex 模型目录格式不正确：缺少 models 数组".to_string())?
                 .iter()
-                .filter_map(|item| {
-                    if item["visibility"].as_str() != Some("list") {
-                        return None;
-                    }
-                    if !format.includes_codex_only_models()
-                        && item["supported_in_api"].as_bool() != Some(true)
-                    {
-                        return None;
-                    }
-                    let id = item["slug"].as_str()?.trim();
-                    if id.is_empty() {
-                        return None;
-                    }
-                    Some((
-                        item["priority"].as_i64().unwrap_or(i64::MAX),
-                        AiModelInfo {
-                            id: id.to_string(),
-                            display_name: item["display_name"]
-                                .as_str()
-                                .map(str::trim)
-                                .filter(|name| !name.is_empty())
-                                .map(str::to_string),
-                            owned_by: Some("openai".to_string()),
-                        },
-                    ))
+                .filter(|item| {
+                    item["visibility"].as_str() == Some("list")
+                        && (format.includes_codex_only_models()
+                            || item["supported_in_api"].as_bool() == Some(true))
                 })
-                .collect::<Vec<_>>();
+                .filter_map(|item| {
+                    let id = item["slug"].as_str()?.trim();
+                    (!id.is_empty()).then(|| {
+                        (
+                            item["priority"].as_i64().unwrap_or(i64::MAX),
+                            AiModelInfo {
+                                id: id.to_string(),
+                                display_name: item["display_name"]
+                                    .as_str()
+                                    .map(str::trim)
+                                    .filter(|n| !n.is_empty())
+                                    .map(str::to_string),
+                                owned_by: Some("openai".to_string()),
+                            },
+                        )
+                    })
+                })
+                .collect();
             if format != ModelListFormat::ChatgptPlan {
-                models.sort_by(|(priority_a, model_a), (priority_b, model_b)| {
-                    priority_a
-                        .cmp(priority_b)
-                        .then_with(|| model_a.id.to_lowercase().cmp(&model_b.id.to_lowercase()))
+                models.sort_by(|(pa, ma), (pb, mb)| {
+                    pa.cmp(pb)
+                        .then_with(|| ma.id.to_lowercase().cmp(&mb.id.to_lowercase()))
                 });
             }
             let mut seen = HashSet::new();
-            models.retain(|(_, model)| seen.insert(model.id.clone()));
-            Ok(models.into_iter().map(|(_, model)| model).collect())
+            Ok(models
+                .into_iter()
+                .filter(|(_, m)| seen.insert(m.id.clone()))
+                .map(|(_, m)| m)
+                .collect())
         }
     }
 }
@@ -430,23 +397,22 @@ fn model_list_http_error(
     body: &str,
     format: ModelListFormat,
 ) -> String {
-    if format.is_codex() {
-        if format == ModelListFormat::ChatgptPlan {
-            if status == reqwest::StatusCode::UNAUTHORIZED {
-                return "ChatGPT 登录或套餐授权已失效，请重新登录后再获取模型列表。".into();
-            }
-            if status == reqwest::StatusCode::FORBIDDEN {
-                return "当前 ChatGPT 账户、工作区或地区未获准使用套餐模型目录。".into();
-            }
+    use reqwest::StatusCode;
+    match (format, status) {
+        (ModelListFormat::ChatgptPlan, StatusCode::UNAUTHORIZED) => {
+            "ChatGPT 登录或套餐授权已失效，请重新登录后再获取模型列表。".into()
         }
-        if status == reqwest::StatusCode::UNAUTHORIZED {
-            return "Codex 登录已过期，请重新登录后再拉取模型列表".to_string();
+        (ModelListFormat::ChatgptPlan, StatusCode::FORBIDDEN) => {
+            "当前 ChatGPT 账户、工作区或地区未获准使用套餐模型目录。".into()
         }
-        if status == reqwest::StatusCode::FORBIDDEN {
-            return "当前 ChatGPT 账户或工作区无权读取 Codex 模型目录".to_string();
+        (f, StatusCode::UNAUTHORIZED) if f.is_codex() => {
+            "Codex 登录已过期，请重新登录后再拉取模型列表".into()
         }
+        (f, StatusCode::FORBIDDEN) if f.is_codex() => {
+            "当前 ChatGPT 账户或工作区无权读取 Codex 模型目录".into()
+        }
+        _ => format!("模型列表接口返回 {status}: {body}"),
     }
-    format!("模型列表接口返回 {}: {}", status, body)
 }
 
 fn cached_codex_fallback(
@@ -473,14 +439,9 @@ fn codex_models_auth_context(
     if provider != "openai" || !codex_oauth_service::is_oauth_origin_auth(resolved_api_key) {
         return (None, false);
     }
-
-    let token_from_resolved_key =
-        codex_oauth_service::decode_chatgpt_bearer_token(resolved_api_key);
-    let inference_uses_chatgpt_backend = token_from_resolved_key.is_some();
-    (
-        token_from_resolved_key.or(resolved_session_token),
-        inference_uses_chatgpt_backend,
-    )
+    let from_key = codex_oauth_service::decode_chatgpt_bearer_token(resolved_api_key);
+    let uses_chatgpt = from_key.is_some();
+    (from_key.or(resolved_session_token), uses_chatgpt)
 }
 
 #[tauri::command]

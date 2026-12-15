@@ -29,38 +29,28 @@ pub enum ServerCommand {
     StreamCancel {
         session_id: u64,
     },
-
     Transcribe {
         #[serde(skip_serializing_if = "Option::is_none")]
         options: Option<crate::state::user_profile::R2T2Config>,
-
         #[serde(skip_serializing_if = "Option::is_none")]
         audio_path: Option<String>,
-
         #[serde(skip_serializing_if = "Option::is_none")]
         audio_base64: Option<String>,
-
         #[serde(skip_serializing_if = "Option::is_none")]
         audio_format: Option<String>,
-
         #[serde(skip_serializing_if = "Option::is_none")]
         sample_rate: Option<u32>,
-
         #[serde(skip_serializing_if = "Option::is_none")]
         hot_words: Option<Vec<String>>,
     },
-
     Status,
-
     Stats,
-
     SetGpuIdle {
         seconds: u64,
     },
     SetAudioProcessing {
         enabled: bool,
     },
-
     Exit,
 }
 
@@ -71,39 +61,22 @@ pub(super) struct ServerResponse {
     pub(super) sample_count: Option<usize>,
     #[serde(rename = "final")]
     pub(super) is_final: Option<bool>,
-
     pub(super) request_id: Option<u64>,
-
     pub(super) success: Option<bool>,
-
     pub(super) status: Option<String>,
-
     pub(super) text: Option<String>,
-
     pub(super) duration: Option<f64>,
-
     pub(super) error: Option<String>,
-
     pub(super) language: Option<String>,
-
     pub(super) message: Option<String>,
-
     pub(super) model_loaded: Option<bool>,
-
     pub(super) initialized: Option<bool>,
-
     pub(super) models: Option<ServerModelStatus>,
-
     pub(super) device: Option<String>,
-
     pub(super) gpu_name: Option<String>,
-
     pub(super) gpu_memory_total: Option<f64>,
-
     pub(super) engine: Option<String>,
-
     pub(super) input_mode: Option<String>,
-
     pub(super) stats: Option<serde_json::Value>,
 }
 
@@ -117,12 +90,9 @@ pub(super) struct ServerModelStatus {
 impl ServerResponse {
     pub(super) fn is_model_loaded(&self) -> bool {
         self.model_loaded.unwrap_or_else(|| {
-            self.models
-                .as_ref()
-                .map(|m| {
-                    m.asr.unwrap_or(false) && m.vad.unwrap_or(false) && m.punc.unwrap_or(false)
-                })
-                .unwrap_or(false)
+            self.models.as_ref().is_some_and(|m| {
+                m.asr.unwrap_or(false) && m.vad.unwrap_or(false) && m.punc.unwrap_or(false)
+            })
         })
     }
 }
@@ -151,72 +121,52 @@ where
 {
     let start_at = Instant::now();
     let mut line_bytes = Vec::new();
-
     loop {
         let remaining = timeout
             .checked_sub(start_at.elapsed())
-            .ok_or_else(|| AppError::Asr(format!("{}超时", context)))?;
-
+            .ok_or_else(|| AppError::Asr(format!("{context}超时")))?;
         line_bytes.clear();
-        let read_result =
-            tokio::time::timeout(remaining, reader.read_until(b'\n', &mut line_bytes)).await;
-
-        match read_result {
-            Ok(Ok(0)) => {
-                return Err(AppError::Asr(format!("{}失败：stdout 已关闭", context)));
-            }
+        match tokio::time::timeout(remaining, reader.read_until(b'\n', &mut line_bytes)).await {
+            Ok(Ok(0)) => return Err(AppError::Asr(format!("{context}失败：stdout 已关闭"))),
             Ok(Ok(_)) => {
                 let line = match std::str::from_utf8(&line_bytes) {
                     Ok(line) => std::borrow::Cow::Borrowed(line),
                     Err(err) => {
-                        log::warn!(
-                            "{}阶段收到非 UTF-8 输出，已按损坏文本容错处理: {}",
-                            context,
-                            err
-                        );
+                        log::warn!("{context}阶段收到非 UTF-8 输出，已按损坏文本容错处理: {err}");
                         String::from_utf8_lossy(&line_bytes)
                     }
                 };
-
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
-
-                if let Ok(value) = serde_json::from_str::<T>(trimmed) {
+                let parsed = serde_json::from_str::<T>(trimmed)
+                    .ok()
+                    .map(|v| (v, false))
+                    .or_else(|| {
+                        let (start, end) = (trimmed.find('{')?, trimmed.rfind('}')?);
+                        (start < end)
+                            .then(|| serde_json::from_str::<T>(&trimmed[start..=end]).ok())
+                            .flatten()
+                            .map(|v| (v, true))
+                    });
+                if let Some((value, recovered)) = parsed {
                     if accept(&value) {
+                        if recovered {
+                            log::warn!("{context}阶段从混合输出中恢复了 JSON 响应");
+                        }
                         return Ok(value);
                     }
-                    log::warn!("{}阶段丢弃了不匹配的旧 JSON 响应", context);
-                    continue;
+                    log::warn!("{context}阶段丢弃了不匹配的旧 JSON 响应");
+                } else {
+                    log::warn!(
+                        "{context}阶段收到非JSON输出 ({}字符)",
+                        trimmed.chars().count()
+                    );
                 }
-
-                if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
-                    if start < end {
-                        if let Ok(value) = serde_json::from_str::<T>(&trimmed[start..=end]) {
-                            if !accept(&value) {
-                                log::warn!("{}阶段丢弃了不匹配的旧 JSON 响应", context);
-                                continue;
-                            }
-                            log::warn!("{}阶段从混合输出中恢复了 JSON 响应", context);
-                            return Ok(value);
-                        }
-                    }
-                }
-
-                log::warn!(
-                    "{}阶段收到非JSON输出 ({}字符)",
-                    context,
-                    trimmed.chars().count()
-                );
-                continue;
             }
-            Ok(Err(e)) => {
-                return Err(AppError::Asr(format!("{}失败：{}", context, e)));
-            }
-            Err(_) => {
-                return Err(AppError::Asr(format!("{}超时", context)));
-            }
+            Ok(Err(e)) => return Err(AppError::Asr(format!("{context}失败：{e}"))),
+            Err(_) => return Err(AppError::Asr(format!("{context}超时"))),
         }
     }
 }

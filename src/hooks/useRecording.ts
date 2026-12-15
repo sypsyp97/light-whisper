@@ -2,13 +2,11 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import i18n from "@/i18n";
-import { cancelDictationPolish, copyToClipboard, startRecording as invokeStartRecording, stopRecording as invokeStopRecording } from "@/api/tauri";
-import type {
-  EditGrabStatus,
-  HistoryItem,
-  RecordingMode,
-  TranscriptionTiming,
-} from "@/types";
+import {
+  cancelDictationPolish, copyToClipboard,
+  startRecording as invokeStartRecording, stopRecording as invokeStopRecording,
+} from "@/api/tauri";
+import type { EditGrabStatus, HistoryItem, RecordingMode, TranscriptionTiming } from "@/types";
 
 export type PolishStage = "polishing" | "finishing";
 const pasteRecoveryPrefix = "paste-recovery-";
@@ -60,28 +58,21 @@ interface TranscriptionPayload {
   timing?: TranscriptionTiming;
 }
 
-
 function useTauriEvent<T>(event: string, handler: (payload: T) => void) {
+  const handlerRef = useRef(handler);
+  handlerRef.current = handler;
   useEffect(() => {
     let unlisten: UnlistenFn | null = null;
     let disposed = false;
-
-    listen<T>(event, (e) => {
-      if (!disposed) handler(e.payload);
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
+    listen<T>(event, (e) => { if (!disposed) handlerRef.current(e.payload); })
+      .then((fn) => { if (disposed) fn(); else unlisten = fn; })
       .catch(() => {});
-
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-
+    return () => { disposed = true; unlisten?.(); };
   }, [event]);
 }
+
+const isPositiveSession = (n: number) => Number.isSafeInteger(n) && n > 0;
+const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export function useRecording(): UseRecordingReturn {
   const [isRecording, setIsRecording] = useState(false);
@@ -99,50 +90,42 @@ export function useRecording(): UseRecordingReturn {
   const [timing, setTiming] = useState<TranscriptionTiming | null>(null);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [resultMode, setResultMode] = useState<RecordingMode>("dictation");
+  const [auditWarningSession, setAuditWarningSession] = useState<number | null>(null);
+
   const latestSessionIdRef = useRef(0);
   const processingDictationSession = useRef<number | null>(null);
-  const pendingStopRef = useRef<{
-    sessionId: number;
-    promise: ReturnType<typeof invokeStopRecording>;
-  } | null>(null);
+  const pendingStopRef = useRef<{ sessionId: number; promise: ReturnType<typeof invokeStopRecording> } | null>(null);
   const latestRecordingStateRevisionRef = useRef(-1);
   const latestDisplayedFinalSessionIdRef = useRef(0);
   const outputTimingBySessionRef = useRef(new Map<number, number>());
   const lastAuditWarningSessionRef = useRef(0);
   const lastAuditToastSessionRef = useRef(0);
-  const [auditWarningSession, setAuditWarningSession] = useState<number | null>(null);
 
-  useTauriEvent<{ sessionId: number; text: string; reason: string }>("paste-recovery", (payload) => {
-    if (!Number.isSafeInteger(payload.sessionId) || payload.sessionId <= 0
-      || typeof payload.text !== "string" || payload.text.length === 0) return;
+  useTauriEvent<{ sessionId: number; text: string; reason: string }>("paste-recovery", ({ sessionId, text }) => {
+    if (!isPositiveSession(sessionId) || typeof text !== "string" || !text.length) return;
     toast.warning(i18n.t("toast.pasteRecovery"), {
-      id: `${pasteRecoveryPrefix}${payload.sessionId}`,
+      id: `${pasteRecoveryPrefix}${sessionId}`,
       duration: 8000,
       action: {
         label: i18n.t("common.copy"),
         onClick: async () => {
-          try {
-            await copyToClipboard(payload.text);
-          } catch {
-            toast.error(i18n.t("toast.pasteRecoveryCopyFailed"));
-          }
+          try { await copyToClipboard(text); }
+          catch { toast.error(i18n.t("toast.pasteRecoveryCopyFailed")); }
         },
       },
     });
   });
 
-  useTauriEvent<{ sessionId: number; status: string }>("jev-polish-audit", (payload) => {
-    if (payload.status !== "possible_change" || !Number.isSafeInteger(payload.sessionId)
-      || payload.sessionId <= 0 || payload.sessionId < latestSessionIdRef.current
-      || payload.sessionId <= lastAuditWarningSessionRef.current) return;
-    lastAuditWarningSessionRef.current = payload.sessionId;
-    setAuditWarningSession(payload.sessionId);
+  useTauriEvent<{ sessionId: number; status: string }>("jev-polish-audit", ({ status, sessionId }) => {
+    if (status !== "possible_change" || !isPositiveSession(sessionId)
+      || sessionId < latestSessionIdRef.current || sessionId <= lastAuditWarningSessionRef.current) return;
+    lastAuditWarningSessionRef.current = sessionId;
+    setAuditWarningSession(sessionId);
   });
 
   useEffect(() => {
     if (auditWarningSession === null || auditWarningSession !== latestDisplayedFinalSessionIdRef.current
-      || auditWarningSession < latestSessionIdRef.current
-      || auditWarningSession <= lastAuditToastSessionRef.current) return;
+      || auditWarningSession < latestSessionIdRef.current || auditWarningSession <= lastAuditToastSessionRef.current) return;
     lastAuditToastSessionRef.current = auditWarningSession;
     toast.warning(i18n.t("settings.jevAuditWarning"), { duration: 8000 });
   }, [auditWarningSession, history]);
@@ -157,11 +140,9 @@ export function useRecording(): UseRecordingReturn {
     }
     const revision = Number(payload.revision);
     const hasRevision = Number.isSafeInteger(revision) && revision >= 0;
-    if (hasRevision && revision <= latestRecordingStateRevisionRef.current) return;
-    if (!hasRevision && latestRecordingStateRevisionRef.current >= 0) return;
+    if (hasRevision ? revision <= latestRecordingStateRevisionRef.current : latestRecordingStateRevisionRef.current >= 0) return;
     if (hasRevision) latestRecordingStateRevisionRef.current = revision;
-    const processingSession = payload.isProcessing && (payload.mode ?? "dictation") === "dictation"
-      && Number.isSafeInteger(sessionId) && sessionId > 0 ? sessionId : null;
+    const processingSession = payload.isProcessing && (payload.mode ?? "dictation") === "dictation" && isPositiveSession(sessionId) ? sessionId : null;
     if (processingDictationSession.current !== processingSession) {
       processingDictationSession.current = processingSession;
       setPolishStage(null);
@@ -173,20 +154,16 @@ export function useRecording(): UseRecordingReturn {
     setResultMode(payload.mode ?? "dictation");
   });
 
-  useTauriEvent<{ message: string; sessionId?: number }>("recording-error", (payload) => {
-    const sessionId = Number(payload.sessionId || 0);
+  useTauriEvent<{ message: string; sessionId?: number }>("recording-error", ({ message, sessionId: rawId }) => {
+    const sessionId = Number(rawId || 0);
     if (sessionId > 0 && sessionId < latestSessionIdRef.current) return;
-    const message = payload.message?.trim();
-    if (message) setError(message);
+    if (message?.trim()) setError(message.trim());
   });
 
   useTauriEvent<{ sessionId: number; totalMs: number }>("transcription-timing", ({ sessionId, totalMs }) => {
-    if (!Number.isSafeInteger(sessionId) || sessionId <= 0
-      || !Number.isSafeInteger(totalMs) || totalMs < 0) return;
+    if (!isPositiveSession(sessionId) || !Number.isSafeInteger(totalMs) || totalMs < 0) return;
     for (const { id } of toast.getToasts()) {
-      if (typeof id === "string" && id.startsWith(pasteRecoveryPrefix)
-        && Number(id.slice(pasteRecoveryPrefix.length)) < sessionId) {
-        // Sonner queues insertion, so a recovery issued this tick must mount first.
+      if (typeof id === "string" && id.startsWith(pasteRecoveryPrefix) && Number(id.slice(pasteRecoveryPrefix.length)) < sessionId) {
         setTimeout(() => toast.dismiss(id), 0);
       }
     }
@@ -194,15 +171,12 @@ export function useRecording(): UseRecordingReturn {
     timings.delete(sessionId);
     timings.set(sessionId, totalMs);
     if (timings.size > 20) {
-      const oldestSession = timings.keys().next().value;
-      if (oldestSession !== undefined) timings.delete(oldestSession);
+      const oldest = timings.keys().next().value;
+      if (oldest !== undefined) timings.delete(oldest);
     }
-    setHistory((previous) => previous.map((item) => item.id === `session-${sessionId}`
-      ? { ...item, timing: { ...item.timing, totalMs } }
-      : item));
-    if (sessionId === latestDisplayedFinalSessionIdRef.current
-      && sessionId >= latestSessionIdRef.current) {
-      setTiming((previous) => ({ ...previous, totalMs }));
+    setHistory((prev) => prev.map((item) => (item.id === `session-${sessionId}` ? { ...item, timing: { ...item.timing, totalMs } } : item)));
+    if (sessionId === latestDisplayedFinalSessionIdRef.current && sessionId >= latestSessionIdRef.current) {
+      setTiming((prev) => ({ ...prev, totalMs }));
     }
   });
 
@@ -212,18 +186,13 @@ export function useRecording(): UseRecordingReturn {
     const { text } = payload;
     const rawText = payload.originalText ?? text;
     const outputTotalMs = outputTimingBySessionRef.current.get(sessionId);
-    const resultTiming = outputTotalMs === undefined
-      ? payload.timing
-      : { ...payload.timing, totalMs: outputTotalMs };
+    const resultTiming = outputTotalMs === undefined ? payload.timing : { ...payload.timing, totalMs: outputTotalMs };
     const now = Date.now();
     const historyId = sessionId > 0 ? `session-${sessionId}` : `session-local-${now}`;
-
-
     const staleForDisplay = sessionId > 0 && sessionId < latestSessionIdRef.current;
-
     if (!staleForDisplay && sessionId >= latestDisplayedFinalSessionIdRef.current) {
       latestDisplayedFinalSessionIdRef.current = sessionId;
-      setPolishStage((stage) => stage === "polishing" ? "finishing" : stage);
+      setPolishStage((s) => (s === "polishing" ? "finishing" : s));
       setTranscriptionResult(text);
       setOriginalAsrText(rawText);
       setEditBaselineText(text);
@@ -234,42 +203,31 @@ export function useRecording(): UseRecordingReturn {
       setTiming(resultTiming ?? null);
       setResultMode(payload.mode ?? "dictation");
     }
-
     if (text.trim()) {
-      setHistory((prev) =>
-        [
-          {
-            id: historyId,
-            text,
-            originalText: rawText,
-            timestamp: now, timeDisplay: new Date(now).toLocaleTimeString(i18n.language),
-            editGrabStatus: payload.editGrabStatus,
-            timing: resultTiming,
-          },
-          ...prev.filter((item) => item.id !== historyId),
-        ].slice(0, 20)
-      );
+      setHistory((prev) => [
+        {
+          id: historyId, text, originalText: rawText, timestamp: now,
+          timeDisplay: new Date(now).toLocaleTimeString(i18n.language),
+          editGrabStatus: payload.editGrabStatus, timing: resultTiming,
+        },
+        ...prev.filter((item) => item.id !== historyId),
+      ].slice(0, 20));
     }
   });
 
   useTauriEvent<{ message: string; sessionId?: number }>("api-warning", ({ message, sessionId }) => {
     if (typeof message !== "string" || !message.trim()) return;
-    if (sessionId !== undefined && (!Number.isSafeInteger(sessionId) || sessionId < 0
-      || (sessionId > 0 && sessionId < latestSessionIdRef.current))) return;
+    if (sessionId !== undefined && (!Number.isSafeInteger(sessionId) || sessionId < 0 || (sessionId > 0 && sessionId < latestSessionIdRef.current))) return;
     toast.warning(message, { id: `api-warning-${sessionId ?? "global"}-${message}`, duration: 8000 });
   });
 
-  useTauriEvent<{ status: string; sessionId?: number; error?: string; message?: string }>("ai-polish-status", ({ status, sessionId, error: errMsg, message }) => {
-    if (sessionId === processingDictationSession.current && sessionId === latestSessionIdRef.current
-      && sessionId > latestDisplayedFinalSessionIdRef.current) {
-      if (status === "polishing" || status === "fallback") {
-        setPolishStage((stage) => stage === "finishing" ? stage : "polishing");
-      } else if (status === "applied" || status === "unchanged") {
-        setPolishStage("finishing");
-      }
+  useTauriEvent<{ status: string; sessionId?: number; error?: string; message?: string }>("ai-polish-status", ({ status, sessionId, error: err, message }) => {
+    if (sessionId === processingDictationSession.current && sessionId === latestSessionIdRef.current && sessionId > latestDisplayedFinalSessionIdRef.current) {
+      if (status === "polishing" || status === "fallback") setPolishStage((s) => (s === "finishing" ? s : "polishing"));
+      else if (status === "applied" || status === "unchanged") setPolishStage("finishing");
     }
     if (status === "applied") toast.success(i18n.t("toast.aiPolishApplied"), { duration: 1500 });
-    else if (status === "error") toast.error(i18n.t("toast.aiPolishFailed", { error: errMsg || message }), { duration: 8000 });
+    else if (status === "error") toast.error(i18n.t("toast.aiPolishFailed", { error: err || message }), { duration: 8000 });
   });
 
   const startRecording = useCallback(async () => {
@@ -282,12 +240,10 @@ export function useRecording(): UseRecordingReturn {
         processingDictationSession.current = null;
         setPolishStage(null);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    } catch (err) { setError(errMsg(err)); }
   }, []);
 
-  const stopRecording = useCallback(async (): Promise<void> => {
+  const stopRecording = useCallback(async () => {
     const sessionId = latestSessionIdRef.current;
     if (isStarting || isRecording) {
       setIsStarting(false);
@@ -302,17 +258,16 @@ export function useRecording(): UseRecordingReturn {
     } catch (err) {
       if (sessionId === latestSessionIdRef.current) {
         if (isRecording) setIsProcessing(false);
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errMsg(err));
       }
     } finally {
       if (pendingStopRef.current?.promise === pendingStop) pendingStopRef.current = null;
     }
   }, [isRecording, isStarting]);
 
-  const cancelPolish = useCallback(async (): Promise<void> => {
+  const cancelPolish = useCallback(async () => {
     const sessionId = latestSessionIdRef.current;
-    if (!isProcessing || resultMode !== "dictation"
-      || !Number.isSafeInteger(sessionId) || sessionId <= 0) return;
+    if (!isProcessing || resultMode !== "dictation" || !isPositiveSession(sessionId)) return;
     try {
       const pendingStop = pendingStopRef.current;
       if (pendingStop?.sessionId === sessionId) {
@@ -320,20 +275,13 @@ export function useRecording(): UseRecordingReturn {
         if (sessionId !== latestSessionIdRef.current) return;
       }
       await cancelDictationPolish(sessionId);
-    } catch (err) {
-      if (sessionId === latestSessionIdRef.current) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    }
+    } catch (err) { if (sessionId === latestSessionIdRef.current) setError(errMsg(err)); }
   }, [isProcessing, resultMode]);
 
   return {
     polishAuditWarning: auditWarningSession !== null && auditWarningSession === latestDisplayedFinalSessionIdRef.current,
     isStarting, isRecording, isProcessing, polishStage, startRecording, stopRecording, cancelPolish,
-    error, transcriptionResult, setTranscriptionResult,
-    originalAsrText, editBaselineText, setEditBaselineText,
-    durationSec, charCount, detectedLanguage, editGrabStatus, history,
-    timing,
-    resultMode,
+    error, transcriptionResult, setTranscriptionResult, originalAsrText, editBaselineText, setEditBaselineText,
+    durationSec, charCount, detectedLanguage, editGrabStatus, history, timing, resultMode,
   };
 }

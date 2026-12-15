@@ -24,35 +24,30 @@ pub(super) fn validate_stream_response(
     if response.success != Some(true) {
         return Err(stream_error("stream response reported failure"));
     }
-
     let actual_session_id = response
         .session_id
         .ok_or_else(|| stream_error("stream response missing session identity"))?;
     if actual_session_id != session_id {
         return Err(stream_error("stream response session identity mismatch"));
     }
-
     let sample_count = response
         .sample_count
         .ok_or_else(|| stream_error("stream response missing sample count"))?;
     if sample_count != expected_samples {
         return Err(stream_error("stream response sample count mismatch"));
     }
-
     let is_final = response
         .is_final
         .ok_or_else(|| stream_error("stream response missing final state"))?;
     if is_final != expected_final {
         return Err(stream_error("stream response final state mismatch"));
     }
-
     let text = response
         .text
         .ok_or_else(|| stream_error("stream response missing text"))?;
     if !text.starts_with(previous_text) {
         return Err(stream_error("stream response text regressed"));
     }
-
     let tentative_text = response.tentative_text.unwrap_or_default();
     if is_final && !tentative_text.is_empty() {
         return Err(stream_error("final response contained tentative text"));
@@ -60,7 +55,7 @@ pub(super) fn validate_stream_response(
     Ok(NativeStreamUpdate {
         tentative_text,
         text,
-        language: response.language.filter(|language| !language.is_empty()),
+        language: response.language.filter(|l| !l.is_empty()),
         sample_count,
         is_final,
     })
@@ -90,7 +85,6 @@ impl NativeStreamClient {
         if session_id == 0 {
             return Err(stream_error("session id must be positive"));
         }
-
         let response = send_command_to_server(
             state,
             &ServerCommand::StreamStart {
@@ -103,7 +97,6 @@ impl NativeStreamClient {
         )
         .await?;
         let update = validate_stream_response(response, session_id, 0, false, "")?;
-
         Ok(Self {
             session_id,
             sample_count: update.sample_count,
@@ -112,6 +105,36 @@ impl NativeStreamClient {
             language: update.language.or(language),
             closed: false,
         })
+    }
+
+    async fn send_and_validate(
+        &mut self,
+        state: &AppState,
+        app: Option<&AppHandle>,
+        command: &ServerCommand,
+        expected_samples: usize,
+        expected_final: bool,
+        previous_text: &str,
+    ) -> Result<(ServerResponse, NativeStreamUpdate), AppError> {
+        if self.closed {
+            return Err(stream_error("stream client is closed"));
+        }
+        let result = async {
+            let response = send_command_to_server(state, command, app).await?;
+            let update = validate_stream_response(
+                response.clone(),
+                self.session_id,
+                expected_samples,
+                expected_final,
+                previous_text,
+            )?;
+            Ok((response, update))
+        }
+        .await;
+        if result.is_err() {
+            self.closed = true;
+        }
+        result
     }
 
     pub(crate) async fn feed(
@@ -146,47 +169,23 @@ impl NativeStreamClient {
         if samples.is_empty() {
             return Ok(self.current_update());
         }
-
         let mut chunks = samples.chunks(5120);
         while let Some(chunk) = chunks.next() {
             let expected_samples = self.sample_count + chunk.len();
-            let response = send_command_to_server(
-                state,
-                &ServerCommand::StreamFeed {
-                    session_id: self.session_id,
-                    offset: self.sample_count,
-                    audio_base64: super::encode_pcm16_base64(chunk),
-                    audio_format: "pcm_s16le".to_string(),
-                    sample_rate: 16_000,
-                    preview: preview.map(|enabled| enabled && chunks.len() == 0),
-                },
-                app,
-            )
-            .await;
-
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    self.closed = true;
-                    return Err(error);
-                }
+            let cmd = ServerCommand::StreamFeed {
+                session_id: self.session_id,
+                offset: self.sample_count,
+                audio_base64: super::encode_pcm16_base64(chunk),
+                audio_format: "pcm_s16le".to_string(),
+                sample_rate: 16_000,
+                preview: preview.map(|enabled| enabled && chunks.len() == 0),
             };
-            let update = match validate_stream_response(
-                response,
-                self.session_id,
-                expected_samples,
-                false,
-                &self.committed_text,
-            ) {
-                Ok(update) => update,
-                Err(error) => {
-                    self.closed = true;
-                    return Err(error);
-                }
-            };
+            let prev = self.committed_text.clone();
+            let (_, update) = self
+                .send_and_validate(state, app, &cmd, expected_samples, false, &prev)
+                .await?;
             self.apply_update(&update);
         }
-
         Ok(self.current_update())
     }
 
@@ -195,39 +194,19 @@ impl NativeStreamClient {
         state: &AppState,
         app: Option<&AppHandle>,
     ) -> Result<TranscriptionResult, AppError> {
-        if self.closed {
-            return Err(stream_error("stream client is closed"));
-        }
-
-        let response = send_command_to_server(
-            state,
-            &ServerCommand::StreamFinish {
-                session_id: self.session_id,
-            },
-            app,
-        )
-        .await;
-        let mut response = match response {
-            Ok(response) => response,
-            Err(error) => {
-                self.closed = true;
-                return Err(error);
-            }
-        };
-        let update = match validate_stream_response(
-            response.clone(),
-            self.session_id,
-            self.sample_count,
-            true,
-            &self.committed_text,
-        ) {
-            Ok(update) => update,
-            Err(error) => {
-                self.closed = true;
-                return Err(error);
-            }
-        };
-
+        let prev = self.committed_text.clone();
+        let (mut response, update) = self
+            .send_and_validate(
+                state,
+                app,
+                &ServerCommand::StreamFinish {
+                    session_id: self.session_id,
+                },
+                self.sample_count,
+                true,
+                &prev,
+            )
+            .await?;
         self.apply_update(&update);
         self.closed = true;
         response.duration = Some(self.sample_count as f64 / 16_000.0);
@@ -242,44 +221,22 @@ impl NativeStreamClient {
         state: &AppState,
         app: Option<&AppHandle>,
     ) -> Result<(), AppError> {
-        if self.closed {
-            return Err(stream_error("stream client is closed"));
-        }
-
-        let response = send_command_to_server(
-            state,
-            &ServerCommand::StreamCancel {
-                session_id: self.session_id,
-            },
-            app,
-        )
-        .await;
-        let response = match response {
-            Ok(response) => response,
-            Err(error) => {
-                self.closed = true;
-                return Err(error);
-            }
-        };
-        let update = match validate_stream_response(
-            response,
-            self.session_id,
-            self.sample_count,
-            true,
-            "",
-        ) {
-            Ok(update) => update,
-            Err(error) => {
-                self.closed = true;
-                return Err(error);
-            }
-        };
+        let (_, update) = self
+            .send_and_validate(
+                state,
+                app,
+                &ServerCommand::StreamCancel {
+                    session_id: self.session_id,
+                },
+                self.sample_count,
+                true,
+                "",
+            )
+            .await?;
+        self.closed = true;
         if !update.text.is_empty() {
-            self.closed = true;
             return Err(stream_error("cancel response contained text"));
         }
-
-        self.closed = true;
         Ok(())
     }
 

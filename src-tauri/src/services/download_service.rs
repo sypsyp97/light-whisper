@@ -26,43 +26,31 @@ fn download_completed_successfully(protocol_success: Option<bool>, process_succe
     process_success && protocol_success.unwrap_or(true)
 }
 
-fn parse_json_line_with_recovery<T>(raw: &[u8], context: &str) -> Option<T>
-where
-    T: DeserializeOwned,
-{
+fn parse_json_line_with_recovery<T: DeserializeOwned>(raw: &[u8], context: &str) -> Option<T> {
     let line = match std::str::from_utf8(raw) {
         Ok(line) => std::borrow::Cow::Borrowed(line),
         Err(err) => {
-            log::warn!(
-                "{}收到非 UTF-8 输出，已按损坏文本容错处理: {}",
-                context,
-                err
-            );
+            log::warn!("{context}收到非 UTF-8 输出，已按损坏文本容错处理: {err}");
             String::from_utf8_lossy(raw)
         }
     };
-
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
     }
-
     if let Ok(payload) = serde_json::from_str::<T>(trimmed) {
         return Some(payload);
     }
-
     if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
         if start < end {
             if let Ok(payload) = serde_json::from_str::<T>(&trimmed[start..=end]) {
-                log::warn!("{}从混合输出中恢复了 JSON 响应", context);
+                log::warn!("{context}从混合输出中恢复了 JSON 响应");
                 return Some(payload);
             }
         }
     }
-
     log::warn!(
-        "{}收到非 JSON 输出（{}字符）",
-        context,
+        "{context}收到非 JSON 输出（{}字符）",
         trimmed.chars().count()
     );
     None
@@ -70,7 +58,7 @@ where
 
 async fn clear_download_task(state: &AppState, task_id: u64) {
     let mut guard = state.engine.download_task.lock().await;
-    if guard.as_ref().is_some_and(|task| task.id == task_id) {
+    if guard.as_ref().is_some_and(|t| t.id == task_id) {
         guard.take();
     }
 }
@@ -85,42 +73,35 @@ pub async fn run_download(
     request_id: Option<String>,
 ) -> Result<String, AppError> {
     let preparation = async {
-        let data_dir = paths::strip_win_prefix(paths::get_data_dir());
-
-        let generation = state.engine.funasr_generation.load(Ordering::SeqCst);
-        let runtime = funasr_service::find_engine(app_handle, state, generation).await?;
-
+        let gen = state.engine.funasr_generation.load(Ordering::SeqCst);
+        let runtime = funasr_service::find_engine(app_handle, state, gen).await?;
         let engine = paths::read_engine_config();
         let engine_arg = match engine.as_str() {
             "qwen3-asr-0.6b" | "confucius4-r2t2" => engine.as_str(),
             _ => "qwen3-asr-0.6b",
         };
-
         let mut cmd = Command::new(runtime);
-        cmd.arg("download").arg("--engine").arg(engine_arg);
-
-        let models_dir = paths::strip_win_prefix(&paths::get_effective_models_dir());
-        cmd.env("LIGHT_WHISPER_DATA_DIR", &data_dir)
-            .env("HF_HUB_CACHE", &models_dir)
+        cmd.args(["download", "--engine", engine_arg])
+            .env(
+                "LIGHT_WHISPER_DATA_DIR",
+                paths::strip_win_prefix(paths::get_data_dir()),
+            )
+            .env(
+                "HF_HUB_CACHE",
+                paths::strip_win_prefix(&paths::get_effective_models_dir()),
+            )
             .stdout(Stdio::piped())
-            .stderr({
-                let log_path = paths::get_data_dir().join("download_stderr.log");
-                match std::fs::File::create(&log_path) {
-                    Ok(file) => Stdio::from(file),
-                    Err(_) => Stdio::null(),
-                }
-            });
-
+            .stderr(
+                std::fs::File::create(paths::get_data_dir().join("download_stderr.log"))
+                    .map(Stdio::from)
+                    .unwrap_or_else(|_| Stdio::null()),
+            );
         #[cfg(target_os = "windows")]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
+        cmd.creation_flags(0x08000000);
         Ok(cmd)
     };
-    run_download_worker(state, request_id, preparation, |payload| {
-        emit_download_status(app_handle, payload);
+    run_download_worker(state, request_id, preparation, |p| {
+        emit_download_status(app_handle, p)
     })
     .await
 }
@@ -156,111 +137,66 @@ where
         payload["requestId"] = serde_json::json!(request_id);
         emit(payload);
     };
-
     let outcome: Result<bool, AppError> = async {
-
-
         tokio::select! {
             biased;
             _ = &mut cancel_rx => return Ok(false),
             guard = state.engine.funasr_lifecycle_op.lock() => drop(guard),
         }
-
-
-
         let prepared = preparation.await;
         if !matches!(cancel_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
             return Ok(false);
         }
         let mut cmd = prepared?;
         cmd.kill_on_drop(true);
-        publish(serde_json::json!({
-            "status": "downloading",
-            "message": "开始下载模型文件..."
-        }));
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| AppError::Download(format!("启动模型下载脚本失败: {}", e)))?;
+        publish(serde_json::json!({ "status": "downloading", "message": "开始下载模型文件..." }));
+        let mut child = cmd.spawn().map_err(|e| AppError::Download(format!("启动模型下载脚本失败: {e}")))?;
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill().await;
             let _ = child.wait().await;
             return Err(AppError::Download("无法读取模型下载脚本输出".to_string()));
         };
         let mut reader = BufReader::new(stdout);
-        let mut final_result: Option<DownloadLine> = None;
-        let mut cancelled = false;
-        let mut line_bytes = Vec::new();
+        let (mut final_result, mut cancelled, mut line_bytes) = (None::<DownloadLine>, false, Vec::new());
         loop {
             line_bytes.clear();
             tokio::select! {
                 biased;
-                _ = &mut cancel_rx => {
-                    cancelled = true;
-                    let _ = child.kill().await;
-                    break;
-                }
+                _ = &mut cancel_rx => { cancelled = true; let _ = child.kill().await; break; }
                 bytes = reader.read_until(b'\n', &mut line_bytes) => {
                     let bytes = match bytes {
-                        Ok(bytes) => bytes,
+                        Ok(n) => n,
                         Err(e) => {
                             let _ = child.kill().await;
                             let _ = child.wait().await;
-                            return Err(AppError::Download(format!("读取下载输出失败: {}", e)));
+                            return Err(AppError::Download(format!("读取下载输出失败: {e}")));
                         }
                     };
-                    if bytes == 0 {
-                        break;
-                    }
-                    let Some(mut payload) = parse_json_line_with_recovery::<DownloadLine>(&line_bytes, "模型下载输出") else {
-                        continue;
-                    };
-
-
-                    if payload.stage.as_deref() == Some("error") {
-                        payload.success = Some(false);
-                    }
-                    if payload.success.is_some() {
-                        final_result = Some(payload);
-                        continue;
-                    }
+                    if bytes == 0 { break; }
+                    let Some(mut payload) = parse_json_line_with_recovery::<DownloadLine>(&line_bytes, "模型下载输出") else { continue };
+                    if payload.stage.as_deref() == Some("error") { payload.success = Some(false); }
+                    if payload.success.is_some() { final_result = Some(payload); continue; }
                     let progress = payload.overall_progress.or(payload.progress).unwrap_or(0.0);
-                    let message = payload.message.or_else(|| {
-                        payload.model.map(|model| format!("{} 下载中", model))
-                    });
-                    publish(serde_json::json!({
-                        "status": "progress",
-                        "progress": progress,
-                        "message": message.unwrap_or_else(|| "模型下载中...".to_string()),
-                        "error": payload.error
-                    }));
+                    let message = payload.message.or_else(|| payload.model.map(|m| format!("{m} 下载中"))).unwrap_or_else(|| "模型下载中...".to_string());
+                    publish(serde_json::json!({ "status": "progress", "progress": progress, "message": message, "error": payload.error }));
                 }
             }
         }
-
         let waited = if cancelled {
-            child.wait().await.map(|status| (status, true))
+            child.wait().await.map(|s| (s, true))
         } else {
             wait_download_exit(&mut child, &mut cancel_rx).await
         };
-        let (status, cancelled) = waited
-            .map_err(|e| AppError::Download(format!("模型下载进程异常退出: {}", e)))?;
+        let (status, cancelled) = waited.map_err(|e| AppError::Download(format!("模型下载进程异常退出: {e}")))?;
         if cancelled {
             return Ok(false);
         }
-        if download_completed_successfully(
-            final_result.as_ref().and_then(|result| result.success),
-            status.success(),
-        ) {
+        if download_completed_successfully(final_result.as_ref().and_then(|r| r.success), status.success()) {
             Ok(true)
         } else {
-            Err(AppError::Download(
-                final_result
-                    .and_then(|result| result.error.or(result.message))
-                    .unwrap_or_else(|| "模型下载失败".to_string()),
-            ))
+            Err(AppError::Download(final_result.and_then(|r| r.error.or(r.message)).unwrap_or_else(|| "模型下载失败".to_string())))
         }
     }.await;
-
     let result = match outcome {
         Ok(completed) => {
             let (status, message) = if completed {
@@ -268,18 +204,13 @@ where
             } else {
                 ("cancelled", "模型下载已取消")
             };
-            publish(serde_json::json!({
-                "status": status,
-                "message": message,
-                "progress": if completed { Some(100) } else { None }
-            }));
+            publish(
+                serde_json::json!({ "status": status, "message": message, "progress": completed.then_some(100) }),
+            );
             Ok(message.to_string())
         }
         Err(error) => {
-            publish(serde_json::json!({
-                "status": "error",
-                "message": error.to_string()
-            }));
+            publish(serde_json::json!({ "status": "error", "message": error.to_string() }));
             Err(error)
         }
     };
@@ -294,11 +225,8 @@ async fn wait_download_exit(
 ) -> Result<(std::process::ExitStatus, bool), std::io::Error> {
     tokio::select! {
         biased;
-        _ = cancel => {
-            let _ = child.kill().await;
-            child.wait().await.map(|status| (status, true))
-        }
-        status = child.wait() => status.map(|status| (status, false)),
+        _ = cancel => { let _ = child.kill().await; child.wait().await.map(|s| (s, true)) }
+        status = child.wait() => status.map(|s| (s, false)),
     }
 }
 

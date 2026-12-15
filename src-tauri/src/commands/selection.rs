@@ -80,15 +80,9 @@ pub async fn set_selection_assistant_config(
         .collect::<Vec<_>>();
     excluded_apps.sort();
     excluded_apps.dedup();
-    let provider = provider
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let model = model
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let custom_prompt = custom_prompt
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
+    let trim_opt = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let (provider, model, custom_prompt) =
+        (trim_opt(provider), trim_opt(model), trim_opt(custom_prompt));
     if use_separate_model {
         let selected_provider = provider
             .as_deref()
@@ -324,65 +318,28 @@ fn selection_transport_plan(
     openai_fast_mode: bool,
     request_id: u64,
 ) -> [LlmRequestOptions<'static>; 2] {
-    let streaming = LlmRequestOptions {
-        stream: true,
-        reasoning_mode,
-        stream_event: Some(SELECTION_STREAM_EVENT),
-        session_id: Some(request_id),
-        openai_fast_mode,
-        stream_progress_timeout_secs: None,
-        stream_total_timeout_secs: Some(SELECTION_STREAM_TOTAL_TIMEOUT_SECS),
-        ..Default::default()
-    };
     let fallback = LlmRequestOptions {
-        stream: false,
         reasoning_mode,
-        stream_event: None,
         session_id: Some(request_id),
         openai_fast_mode,
         stream_total_timeout_secs: Some(SELECTION_STREAM_TOTAL_TIMEOUT_SECS),
         ..Default::default()
     };
-    [streaming, fallback]
+    [
+        LlmRequestOptions {
+            stream: true,
+            stream_event: Some(SELECTION_STREAM_EVENT),
+            ..fallback
+        },
+        fallback,
+    ]
 }
 
 fn reset_selection_stream(app_handle: &tauri::AppHandle, request_id: u64) {
     let _ = app_handle.emit(
         SELECTION_STREAM_EVENT,
-        serde_json::json!({
-            "status": "reset",
-            "sessionId": request_id,
-        }),
+        serde_json::json!({ "status": "reset", "sessionId": request_id }),
     );
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn send_selection_request(
-    state: &AppState,
-    endpoint: &llm_provider::LlmEndpoint,
-    api_key: &str,
-    app_handle: &tauri::AppHandle,
-    system_prompt: &str,
-    input: &LlmUserInput,
-    user_content_len: usize,
-    options: LlmRequestOptions<'_>,
-) -> Result<String, String> {
-    let options = LlmRequestOptions {
-        auth_context: Some((app_handle, state)),
-        ..options
-    };
-    let body = llm_client::build_llm_body(endpoint, system_prompt, input, options);
-    let content = llm_client::send_llm_request(
-        &state.http_client,
-        endpoint,
-        api_key,
-        &body,
-        user_content_len,
-        Some(app_handle),
-        options,
-    )
-    .await?;
-    llm_client::ensure_non_empty_llm_content(content, endpoint, "selection_transport")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -398,54 +355,44 @@ async fn send_selection_with_transport_fallback(
     reasoning_mode: LlmReasoningMode,
     openai_fast_mode: bool,
 ) -> Result<String, String> {
+    let send = |opts: LlmRequestOptions<'static>| async move {
+        let opts = LlmRequestOptions {
+            auth_context: Some((app_handle, state)),
+            ..opts
+        };
+        let body = llm_client::build_llm_body(endpoint, system_prompt, input, opts);
+        let content = llm_client::send_llm_request(
+            &state.http_client,
+            endpoint,
+            api_key,
+            &body,
+            user_content_len,
+            Some(app_handle),
+            opts,
+        )
+        .await?;
+        llm_client::ensure_non_empty_llm_content(content, endpoint, "selection_transport")
+    };
+    let is_image_rejection = |err: &str| {
+        !input.images.is_empty() && llm_provider::looks_like_image_input_unsupported_error(err)
+    };
     let [streaming, fallback] =
         selection_transport_plan(reasoning_mode, openai_fast_mode, request_id);
-    let stream_error = match send_selection_request(
-        state,
-        endpoint,
-        api_key,
-        app_handle,
-        system_prompt,
-        input,
-        user_content_len,
-        streaming,
-    )
-    .await
-    {
+    let stream_error = match send(streaming).await {
         Ok(content) => return Ok(content),
-        Err(error) if llm_client::is_terminal_provider_error(&error) => return Err(error),
-        Err(error)
-            if !input.images.is_empty()
-                && llm_provider::looks_like_image_input_unsupported_error(&error) =>
-        {
-            return Err(error);
+        Err(err) if llm_client::is_terminal_provider_error(&err) || is_image_rejection(&err) => {
+            return Err(err);
         }
-        Err(error) => error,
+        Err(err) => err,
     };
 
     log::warn!("划词助手流式请求失败，自动回退非流式: {stream_error}");
     reset_selection_stream(app_handle, request_id);
-    match send_selection_request(
-        state,
-        endpoint,
-        api_key,
-        app_handle,
-        system_prompt,
-        input,
-        user_content_len,
-        fallback,
-    )
-    .await
-    {
+    match send(fallback).await {
         Ok(content) => Ok(content),
-        Err(error)
-            if !input.images.is_empty()
-                && llm_provider::looks_like_image_input_unsupported_error(&error) =>
-        {
-            Err(error)
-        }
-        Err(error) => Err(format!(
-            "划词助手流式请求失败（{stream_error}），非流式回退也失败（{error}）"
+        Err(err) if is_image_rejection(&err) => Err(err),
+        Err(err) => Err(format!(
+            "划词助手流式请求失败（{stream_error}），非流式回退也失败（{err}）"
         )),
     }
 }

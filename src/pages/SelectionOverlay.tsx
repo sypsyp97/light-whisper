@@ -3,61 +3,27 @@ import { Check, Copy, LoaderCircle, MoveDiagonal2, Replace } from "lucide-react"
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "react-i18next";
-
 import {
-  cancelSelectionAction,
-  copySelection,
-  getSelectionOverlayState,
-  hideSelectionAssistant,
-  replaceSelection,
-  resizeSelectionWindow,
-  runSelectionAction,
-  searchSelection,
-  startSelectionWindowDrag,
+  cancelSelectionAction, copySelection, getSelectionOverlayState, hideSelectionAssistant,
+  replaceSelection, resizeSelectionWindow, runSelectionAction, searchSelection, startSelectionWindowDrag,
 } from "@/api/tauri";
 import { useTheme } from "@/hooks/useTheme";
-import {
-  SelectionToolbar,
-  type SelectionToolbarAction,
-} from "@/features/selection-assistant/SelectionToolbar";
+import { SelectionToolbar, type SelectionToolbarAction } from "@/features/selection-assistant/SelectionToolbar";
 import { SelectionResult } from "@/features/selection-assistant/SelectionResult";
 import "@/styles/selection.css";
 
 type AiAction = "translate" | "explain" | "optimize";
+interface ResultContext { action: AiAction; sourceText: string; version: number; }
+interface SelectionStreamEvent { status?: string; sessionId?: number; chunk?: string; }
 
-interface ResultContext {
-  action: AiAction;
-  sourceText: string;
-  version: number;
-}
-
-interface SelectionStreamEvent {
-  status?: string;
-  sessionId?: number;
-  chunk?: string;
-}
-
-const STREAM_LISTENER_READY_TIMEOUT_MS = 250;
 let lastSelectionRequestId = Date.now() * 1_000;
+const nextSelectionRequestId = () => (lastSelectionRequestId = Math.max(lastSelectionRequestId + 1, Date.now() * 1_000));
+const errorMessage = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
 
-function nextSelectionRequestId(): number {
-  lastSelectionRequestId = Math.max(lastSelectionRequestId + 1, Date.now() * 1_000);
-  return lastSelectionRequestId;
-}
-
-async function waitForStreamListener(ready: Promise<void>): Promise<void> {
-  let timeoutId: number | undefined;
-  const timeout = new Promise<void>((resolve) => {
-    timeoutId = window.setTimeout(resolve, STREAM_LISTENER_READY_TIMEOUT_MS);
-  });
-  await Promise.race([ready, timeout]);
-  if (timeoutId !== undefined) window.clearTimeout(timeoutId);
-}
-
-function errorMessage(error: unknown): string {
-  if (typeof error === "string") return error;
-  if (error instanceof Error) return error.message;
-  return String(error);
+async function waitForStreamListener(ready: Promise<void>) {
+  let id: number | undefined;
+  await Promise.race([ready, new Promise<void>((resolve) => { id = window.setTimeout(resolve, 250); })]);
+  if (id !== undefined) window.clearTimeout(id);
 }
 
 export default function SelectionOverlay() {
@@ -80,47 +46,21 @@ export default function SelectionOverlay() {
 
   const requestSelectionCancellation = useCallback(() => {
     if (cancellationInFlightRef.current) return cancellationInFlightRef.current;
-    const cancellation = cancelSelectionAction()
-      .catch(() => false)
-      .then(() => undefined);
-    cancellationInFlightRef.current = cancellation;
-    void cancellation.then(() => {
-      if (cancellationInFlightRef.current === cancellation) {
-        cancellationInFlightRef.current = null;
-      }
-    });
-    return cancellation;
+    const task = cancelSelectionAction().catch(() => false).then(() => undefined);
+    cancellationInFlightRef.current = task;
+    void task.then(() => { if (cancellationInFlightRef.current === task) cancellationInFlightRef.current = null; });
+    return task;
   }, []);
 
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
-    const ready = listen<SelectionStreamEvent>("selection-stream", (event) => {
-      const { status, sessionId, chunk } = event.payload;
-      if (
-        typeof sessionId !== "number"
-        || !Number.isSafeInteger(sessionId)
-        || sessionId !== activeRequestIdRef.current
-      ) return;
-      if (status === "reset") {
-        setResult("");
-        return;
-      }
-      if (status !== "streaming" || typeof chunk !== "string" || !chunk) return;
-      setResult((current) => current + chunk);
-    })
-      .then((stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      })
-      .catch(() => undefined);
-    streamListenerReadyRef.current = ready;
-
-    return () => {
-      disposed = true;
-      activeRequestIdRef.current = null;
-      unlisten?.();
-    };
+    streamListenerReadyRef.current = listen<SelectionStreamEvent>("selection-stream", ({ payload: { status, sessionId, chunk } }) => {
+      if (typeof sessionId !== "number" || !Number.isSafeInteger(sessionId) || sessionId !== activeRequestIdRef.current) return;
+      if (status === "reset") { setResult(""); return; }
+      if (status === "streaming" && typeof chunk === "string" && chunk) setResult((cur) => cur + chunk);
+    }).then((stop) => { if (disposed) stop(); else unlisten = stop; }).catch(() => undefined);
+    return () => { disposed = true; activeRequestIdRef.current = null; unlisten?.(); };
   }, []);
 
   useEffect(() => {
@@ -132,258 +72,126 @@ export default function SelectionOverlay() {
     const applySelection = async (payload: SelectionState | null) => {
       if (disposed || !payload || payload.version <= lastVersion) return;
       lastVersion = payload.version;
-      const hadActiveRequest = activeRequestIdRef.current !== null;
-      requestGenerationRef.current += 1;
-      activeRequestIdRef.current = null;
-      if (hadActiveRequest) void requestSelectionCancellation();
+      const hadActive = activeRequestIdRef.current !== null;
+      requestGenerationRef.current += 1; activeRequestIdRef.current = null;
+      if (hadActive) void requestSelectionCancellation();
       await (cancellationInFlightRef.current ?? Promise.resolve());
       if (disposed || payload.version !== lastVersion) return;
-      setSelectedText(payload.text);
-      setSelectionVersion(payload.version);
-      setResult("");
-      setResultContext(null);
-      setError("");
-      setReplacing(false);
-      setSourceCopied(false);
-      setResultCopied(false);
-      setLoadingAction(null);
+      setSelectedText(payload.text); setSelectionVersion(payload.version); setResult(""); setResultContext(null);
+      setError(""); setReplacing(false); setSourceCopied(false); setResultCopied(false); setLoadingAction(null);
       void resizeSelectionWindow(false).catch(() => undefined);
     };
-
     const snapshot = async (fallback: boolean) => {
       if (disposed) return;
       await applySelection(await getSelectionOverlayState().catch(() => null));
-      if (fallback && !disposed) {
-        fallbackTimer = window.setTimeout(() => { void snapshot(true); }, 1_000);
-      }
+      if (fallback && !disposed) fallbackTimer = window.setTimeout(() => { void snapshot(true); }, 1_000);
     };
-    void listen<SelectionState>("selection-detected", (event) => {
-      void applySelection(event.payload);
-    }).then((stop) => {
-      if (disposed) {
-        stop();
-        return;
-      }
-      unlisten = stop;
-
-      void snapshot(false);
-    }).catch(() => { void snapshot(true); });
-    return () => {
-      disposed = true;
-      unlisten?.();
-      window.clearTimeout(fallbackTimer);
-    };
+    void listen<SelectionState>("selection-detected", (e) => { void applySelection(e.payload); })
+      .then((stop) => { if (disposed) { stop(); return; } unlisten = stop; void snapshot(false); })
+      .catch(() => { void snapshot(true); });
+    return () => { disposed = true; unlisten?.(); window.clearTimeout(fallbackTimer); };
   }, [requestSelectionCancellation]);
 
   const close = useCallback(async () => {
-    requestGenerationRef.current += 1;
-    activeRequestIdRef.current = null;
+    requestGenerationRef.current += 1; activeRequestIdRef.current = null;
     void requestSelectionCancellation();
-    await Promise.allSettled([
-      hideSelectionAssistant(),
-      getCurrentWindow().hide(),
-    ]);
+    await Promise.allSettled([hideSelectionAssistant(), getCurrentWindow().hide()]);
   }, [requestSelectionCancellation]);
 
   const runAiAction = useCallback(async (action: AiAction) => {
     if (!selectedText.trim() || loadingAction) return;
-    const requestGeneration = requestGenerationRef.current + 1;
-    requestGenerationRef.current = requestGeneration;
-    const requestId = nextSelectionRequestId();
-    activeRequestIdRef.current = requestId;
-    const sourceText = selectedText;
-    const version = selectionVersion;
-    setLoadingAction(action);
-    setError("");
-    setResult("");
-    setResultContext(null);
-    setResultCopied(false);
+    const gen = ++requestGenerationRef.current;
+    const reqId = nextSelectionRequestId();
+    activeRequestIdRef.current = reqId;
+    const [sourceText, version] = [selectedText, selectionVersion];
+    setLoadingAction(action); setError(""); setResult(""); setResultContext(null); setResultCopied(false);
     try {
       if (!expanded) await resizeSelectionWindow(true);
       await (cancellationInFlightRef.current ?? Promise.resolve());
       await waitForStreamListener(streamListenerReadyRef.current);
-      if (requestGeneration !== requestGenerationRef.current) return;
-      const content = (await runSelectionAction(action, sourceText, requestId)).trim();
-      if (requestGeneration !== requestGenerationRef.current) return;
-      setResult(content);
-      setResultContext(content ? { action, sourceText, version } : null);
-    } catch (requestError) {
-      if (requestGeneration !== requestGenerationRef.current) return;
-      setResult("");
-      setResultContext(null);
-      setError(errorMessage(requestError));
+      if (gen !== requestGenerationRef.current) return;
+      const content = (await runSelectionAction(action, sourceText, reqId)).trim();
+      if (gen !== requestGenerationRef.current) return;
+      setResult(content); setResultContext(content ? { action, sourceText, version } : null);
+    } catch (e) {
+      if (gen === requestGenerationRef.current) { setResult(""); setResultContext(null); setError(errorMessage(e)); }
     } finally {
-      if (requestGeneration === requestGenerationRef.current) {
-        activeRequestIdRef.current = null;
-        setLoadingAction(null);
-      }
+      if (gen === requestGenerationRef.current) { activeRequestIdRef.current = null; setLoadingAction(null); }
     }
   }, [expanded, loadingAction, selectedText, selectionVersion]);
 
   const cancelActiveRequest = useCallback(() => {
-    const cancellationGeneration = requestGenerationRef.current + 1;
-    requestGenerationRef.current = cancellationGeneration;
-    activeRequestIdRef.current = null;
-    setResult("");
-    setResultContext(null);
-    setError("");
+    const gen = ++requestGenerationRef.current;
+    activeRequestIdRef.current = null; setResult(""); setResultContext(null); setError("");
     void requestSelectionCancellation().then(() => {
-      if (requestGenerationRef.current !== cancellationGeneration) return;
-      setLoadingAction(null);
-      void resizeSelectionWindow(false).catch(() => undefined);
+      if (requestGenerationRef.current !== gen) return;
+      setLoadingAction(null); void resizeSelectionWindow(false).catch(() => undefined);
     });
   }, [requestSelectionCancellation]);
 
-  const handleCopy = useCallback(async () => {
-    if (!selectedText) return;
-    try {
-      await copySelection(selectedText);
-      setSourceCopied(true);
-      window.setTimeout(() => setSourceCopied(false), 1200);
-    } catch (copyError) {
-      setError(errorMessage(copyError));
-      await resizeSelectionWindow(true).catch(() => undefined);
-    }
-  }, [selectedText]);
-
+  const copyText = useCallback(async (value: string, setFlag: (v: boolean) => void, expandOnError: boolean) => {
+    if (!value) return;
+    try { await copySelection(value); setFlag(true); window.setTimeout(() => setFlag(false), 1200); }
+    catch (e) { setError(errorMessage(e)); if (expandOnError) await resizeSelectionWindow(true).catch(() => undefined); }
+  }, []);
   const handleSearch = useCallback(async () => {
     if (!selectedText) return;
-    try {
-      await searchSelection(selectedText);
-      await close();
-    } catch (searchError) {
-      setError(errorMessage(searchError));
-      await resizeSelectionWindow(true).catch(() => undefined);
-    }
+    try { await searchSelection(selectedText); await close(); }
+    catch (e) { setError(errorMessage(e)); await resizeSelectionWindow(true).catch(() => undefined); }
   }, [close, selectedText]);
-
-  const copyResult = useCallback(async () => {
-    if (!result) return;
-    try {
-      await copySelection(result);
-      setResultCopied(true);
-      window.setTimeout(() => setResultCopied(false), 1200);
-    } catch (copyError) {
-      setError(errorMessage(copyError));
-    }
-  }, [result]);
-
   const replaceResult = useCallback(async () => {
     if (!result || resultContext?.action !== "optimize" || replacing) return;
-    setReplacing(true);
-    setError("");
-    try {
-      await replaceSelection({
-        replacementText: result,
-        sourceText: resultContext.sourceText,
-        version: resultContext.version,
-      });
-      await close();
-    } catch (replaceError) {
-      setError(errorMessage(replaceError));
-    } finally {
-      setReplacing(false);
-    }
+    setReplacing(true); setError("");
+    try { await replaceSelection({ replacementText: result, sourceText: resultContext.sourceText, version: resultContext.version }); await close(); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setReplacing(false); }
   }, [close, replacing, result, resultContext]);
-
   const handleToolbarAction = useCallback((action: SelectionToolbarAction) => {
-    if (action === "translate" || action === "explain" || action === "optimize") {
-      void runAiAction(action);
-    } else if (action === "copy") {
-      void handleCopy();
-    } else {
-      void handleSearch();
-    }
-  }, [handleCopy, handleSearch, runAiAction]);
-
-  const startWindowDrag = useCallback(() => {
-    void getCurrentWindow()
-      .startDragging()
-      .catch(() => startSelectionWindowDrag());
-  }, []);
-
-  const startWindowResize = useCallback(() => {
-    void getCurrentWindow().startResizeDragging("SouthEast");
-  }, []);
+    if (action === "copy") void copyText(selectedText, setSourceCopied, true);
+    else if (action === "search") void handleSearch();
+    else void runAiAction(action);
+  }, [copyText, handleSearch, runAiAction, selectedText]);
+  const startWindowDrag = useCallback(() => { void getCurrentWindow().startDragging().catch(() => startSelectionWindowDrag()); }, []);
+  const stopPointer = (e: React.PointerEvent) => e.stopPropagation();
 
   return (
-    <div
-      className={`selection-overlay ${expanded ? "selection-overlay-expanded" : ""}`}
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) void close();
-      }}
-    >
-      <section className="selection-panel" onPointerDown={(event) => event.stopPropagation()}>
+    <div className={`selection-overlay ${expanded ? "selection-overlay-expanded" : ""}`} onPointerDown={(e) => { if (e.target === e.currentTarget) void close(); }}>
+      <section className="selection-panel" onPointerDown={stopPointer}>
         <SelectionToolbar
-          selectionText={selectedText}
-          onAction={handleToolbarAction}
-          onStartDrag={startWindowDrag}
-          onClose={() => { void close(); }}
-          copied={sourceCopied}
-          busy={Boolean(loadingAction)}
+          selectionText={selectedText} onAction={handleToolbarAction} onStartDrag={startWindowDrag} onClose={() => { void close(); }}
+          copied={sourceCopied} busy={Boolean(loadingAction)}
           labels={{
-            toolbar: t("selection.toolbarLabel"),
-            selected: t("selection.selected"),
-            drag: t("selection.drag"),
-            translate: t("selection.translate"),
-            explain: t("selection.explain"),
-            optimize: t("selection.optimize"),
-            copy: t("selection.copy"),
-            copied: t("selection.copied"),
-            search: t("selection.search"),
-            close: t("common.close"),
+            toolbar: t("selection.toolbarLabel"), selected: t("selection.selected"), drag: t("selection.drag"),
+            translate: t("selection.translate"), explain: t("selection.explain"), optimize: t("selection.optimize"),
+            copy: t("selection.copy"), copied: t("selection.copied"), search: t("selection.search"), close: t("common.close"),
           }}
         />
-
         {expanded && (
-          <div className="selection-result" aria-live="polite" onPointerDown={(event) => event.stopPropagation()}>
-          <div
-            className="selection-result-header"
-            onPointerDown={(event) => {
-              if (event.button !== 0) return;
-              event.stopPropagation();
-              startWindowDrag();
-            }}
-          >
-            <span>{loadingAction ? t(`selection.${loadingAction}Working`) : error ? t("selection.error") : t("selection.result")}</span>
-            {loadingAction ? (
-              <button type="button" className="selection-result-action" onPointerDown={(event) => event.stopPropagation()} onClick={cancelActiveRequest}>{t("common.cancel")}</button>
-            ) : result ? (
-              <div className="selection-result-actions">
-                <button type="button" disabled={replacing} className="selection-result-action selection-copy-result" onPointerDown={(event) => event.stopPropagation()} onClick={() => void copyResult()}>
-                  {resultCopied ? <Check size={14} /> : <Copy size={14} />}
-                  {resultCopied ? t("selection.copied") : t("selection.copyResult")}
-                </button>
-                {resultContext?.action === "optimize" && (
-                  <button type="button" disabled={replacing} className="selection-result-action selection-replace-result" onPointerDown={(event) => event.stopPropagation()} onClick={() => void replaceResult()}>
-                    {replacing ? <LoaderCircle size={14} /> : <Replace size={14} />}
-                    {replacing ? t("selection.replaceWorking") : t("selection.replaceResult")}
+          <div className="selection-result" aria-live="polite" onPointerDown={stopPointer}>
+            <div className="selection-result-header" onPointerDown={(e) => { if (e.button === 0) { e.stopPropagation(); startWindowDrag(); } }}>
+              <span>{loadingAction ? t(`selection.${loadingAction}Working`) : error ? t("selection.error") : t("selection.result")}</span>
+              {loadingAction ? (
+                <button type="button" className="selection-result-action" onPointerDown={stopPointer} onClick={cancelActiveRequest}>{t("common.cancel")}</button>
+              ) : result ? (
+                <div className="selection-result-actions">
+                  <button type="button" disabled={replacing} className="selection-result-action selection-copy-result" onPointerDown={stopPointer} onClick={() => void copyText(result, setResultCopied, false)}>
+                    {resultCopied ? <Check size={14} /> : <Copy size={14} />}{t(resultCopied ? "selection.copied" : "selection.copyResult")}
                   </button>
-                )}
-              </div>
-            ) : null}
-          </div>
-          {error ? (
-            <div className="selection-error">{error}</div>
-          ) : loadingAction && !result ? (
-            <div className="selection-loading"><LoaderCircle size={18} />{t("selection.workingHint")}</div>
-          ) : (
-            <SelectionResult content={result} streaming={Boolean(loadingAction)} />
-          )}
-          <button
-            type="button"
-            tabIndex={-1}
-            className="selection-resize-handle"
-            aria-label={t("selection.resize")}
-            title={t("selection.resize")}
-            onPointerDown={(event) => {
-              if (event.button !== 0) return;
-              event.stopPropagation();
-              startWindowResize();
-            }}
-          >
-            <MoveDiagonal2 size={14} aria-hidden="true" />
-          </button>
+                  {resultContext?.action === "optimize" && (
+                    <button type="button" disabled={replacing} className="selection-result-action selection-replace-result" onPointerDown={stopPointer} onClick={() => void replaceResult()}>
+                      {replacing ? <LoaderCircle size={14} /> : <Replace size={14} />}{t(replacing ? "selection.replaceWorking" : "selection.replaceResult")}
+                    </button>
+                  )}
+                </div>
+              ) : null}
+            </div>
+            {error ? <div className="selection-error">{error}</div>
+              : loadingAction && !result ? <div className="selection-loading"><LoaderCircle size={18} />{t("selection.workingHint")}</div>
+              : <SelectionResult content={result} streaming={Boolean(loadingAction)} />}
+            <button type="button" tabIndex={-1} className="selection-resize-handle" aria-label={t("selection.resize")} title={t("selection.resize")}
+              onPointerDown={(e) => { if (e.button === 0) { e.stopPropagation(); void getCurrentWindow().startResizeDragging("SouthEast"); } }}>
+              <MoveDiagonal2 size={14} aria-hidden="true" />
+            </button>
           </div>
         )}
       </section>

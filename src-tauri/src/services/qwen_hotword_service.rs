@@ -43,6 +43,13 @@ pub fn correct_qwen_profile_terms(text: &str, profile: &UserProfile) -> HotWordC
     }
 }
 
+fn rank_hot_words(hot_words: &[HotWord]) -> Vec<&HotWord> {
+    let mut ranked: Vec<&HotWord> = hot_words.iter().collect();
+    ranked.sort_by(|a, b| b.weight.cmp(&a.weight).then(b.use_count.cmp(&a.use_count)));
+    ranked.truncate(MAX_ASR_HOT_WORDS);
+    ranked
+}
+
 pub fn correct_qwen_hot_words(text: &str, hot_words: &[HotWord]) -> HotWordCorrection {
     if text.is_empty() || hot_words.is_empty() {
         return HotWordCorrection {
@@ -51,20 +58,14 @@ pub fn correct_qwen_hot_words(text: &str, hot_words: &[HotWord]) -> HotWordCorre
         };
     }
 
-    let mut ranked: Vec<&HotWord> = hot_words.iter().collect();
-    ranked.sort_by(|a, b| b.weight.cmp(&a.weight).then(b.use_count.cmp(&a.use_count)));
-    ranked.truncate(MAX_ASR_HOT_WORDS);
-
     let chars = indexed_chars(text);
     let ascii_words = ascii_word_spans(text);
     let mut candidates = Vec::new();
-
-    for (rank, hot_word) in ranked.into_iter().enumerate() {
+    for (rank, hot_word) in rank_hot_words(hot_words).into_iter().enumerate() {
         let hot_text = hot_word.text.trim();
         if hot_text.is_empty() || text.contains(hot_text) {
             continue;
         }
-
         if hot_text.chars().all(is_han) {
             collect_han_candidates(text, &chars, hot_word, hot_text, rank, &mut candidates);
         } else if hot_text.is_ascii() && hot_text.chars().any(|ch| ch.is_ascii_alphanumeric()) {
@@ -78,7 +79,6 @@ pub fn correct_qwen_hot_words(text: &str, hot_words: &[HotWord]) -> HotWordCorre
             );
         }
     }
-
     apply_candidates(text, candidates)
 }
 
@@ -89,9 +89,9 @@ fn correct_known_aliases(
 ) -> HotWordCorrection {
     if text.is_empty()
         || hot_words.is_empty()
-        || !correction_patterns.iter().any(|pattern| {
-            let original = pattern.original.trim();
-            !original.is_empty() && text.contains(original)
+        || !correction_patterns.iter().any(|p| {
+            let orig = p.original.trim();
+            !orig.is_empty() && text.contains(orig)
         })
     {
         return HotWordCorrection {
@@ -100,18 +100,15 @@ fn correct_known_aliases(
         };
     }
 
-    let mut ranked_hot_words: Vec<&HotWord> = hot_words.iter().collect();
-    ranked_hot_words.sort_by(|a, b| b.weight.cmp(&a.weight).then(b.use_count.cmp(&a.use_count)));
-    ranked_hot_words.truncate(MAX_ASR_HOT_WORDS);
-    let hot_targets: HashSet<String> = ranked_hot_words
+    let hot_targets: HashSet<String> = rank_hot_words(hot_words)
         .into_iter()
-        .map(|hot_word| normalize_profile_term(hot_word.text.trim()))
-        .filter(|normalized| !normalized.is_empty())
+        .map(|hw| normalize_profile_term(hw.text.trim()))
+        .filter(|s| !s.is_empty())
         .collect();
 
     let mut aliases: Vec<&CorrectionPattern> = correction_patterns
         .iter()
-        .filter(|pattern| is_safe_alias(pattern, &hot_targets))
+        .filter(|p| is_safe_alias(p, &hot_targets))
         .collect();
     aliases.sort_by(|a, b| b.count.cmp(&a.count).then(b.last_seen.cmp(&a.last_seen)));
     aliases.truncate(MAX_ASR_ALIASES);
@@ -120,7 +117,6 @@ fn correct_known_aliases(
     for (rank, alias) in aliases.into_iter().enumerate() {
         collect_alias_candidates(text, alias, rank, &mut candidates);
     }
-
     apply_candidates(text, candidates)
 }
 
@@ -213,7 +209,7 @@ fn apply_candidates<'a>(
         }
     }
 
-    selected.sort_by(|a, b| b.start.cmp(&a.start));
+    selected.sort_by_key(|a| std::cmp::Reverse(a.start));
     let replacements = selected.len();
     let mut corrected = text.to_owned();
     for candidate in selected {

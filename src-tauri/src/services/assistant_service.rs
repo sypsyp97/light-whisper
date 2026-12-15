@@ -9,12 +9,12 @@ use tauri::Emitter;
 
 use crate::services::llm_client::{LlmImageInput, LlmRequestOptions, LlmUserInput};
 use crate::services::{
-    codex_oauth_service, grok_build_oauth_service, jev_service, jev_tasks, llm_client,
-    llm_provider, screen_capture_service, screen_vision_service, web_search_service,
+    codex_oauth_service, jev_service, jev_tasks, llm_client, llm_provider, screen_vision_service,
+    web_search_service,
 };
 use crate::state::user_profile::{JevConfig, UserProfile, WebSearchConfig, WebSearchProvider};
 use crate::state::AppState;
-use crate::utils::foreground::ForegroundApp;
+use crate::utils::foreground::{wrap_xml_cdata, ForegroundApp};
 use crate::utils::AppError;
 
 const ASSISTANT_SIMPLE_STREAM_TOTAL_TIMEOUT_SECS: u64 = 240;
@@ -260,43 +260,21 @@ fn render_assistant_user_content(
     selected_text: Option<&str>,
     has_screen_context: bool,
 ) -> String {
-    let selected_text = selected_text
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-
-    if app_context.is_some() || selected_text.is_some() || has_screen_context {
-        let mut sections = Vec::new();
-        if let Some(app_context) = app_context {
-            sections.push(app_context.to_string());
-        }
-        if let Some(selected_text) = selected_text {
-            sections.push(crate::utils::foreground::wrap_xml_cdata(
-                "selected_text",
-                selected_text,
-            ));
-        }
-        if has_screen_context {
-            sections.push(crate::utils::foreground::wrap_xml_cdata(
-                "screen_context",
-                "已附带当前整屏截图，仅在与用户请求相关时参考其中信息。",
-            ));
-        }
-        sections.push(crate::utils::foreground::wrap_xml_cdata(
-            "user_request",
-            asr_text,
+    let mut sections = Vec::new();
+    if let Some(ctx) = app_context {
+        sections.push(ctx.to_string());
+    }
+    if let Some(sel) = selected_text.map(str::trim).filter(|v| !v.is_empty()) {
+        sections.push(wrap_xml_cdata("selected_text", sel));
+    }
+    if has_screen_context {
+        sections.push(wrap_xml_cdata(
+            "screen_context",
+            "已附带当前整屏截图，仅在与用户请求相关时参考其中信息。",
         ));
-        return sections.join("\n\n");
     }
-
-    if let Some(selected_text) = selected_text {
-        format!(
-            "{}\n\n{}",
-            crate::utils::foreground::wrap_xml_cdata("selected_text", selected_text),
-            crate::utils::foreground::wrap_xml_cdata("user_request", asr_text)
-        )
-    } else {
-        crate::utils::foreground::wrap_xml_cdata("user_request", asr_text)
-    }
+    sections.push(wrap_xml_cdata("user_request", asr_text));
+    sections.join("\n\n")
 }
 
 fn render_assistant_conversation_context(
@@ -304,16 +282,11 @@ fn render_assistant_conversation_context(
     initial_response: &str,
     history: &[AssistantConversationTurn],
 ) -> String {
-    let mut out = String::from("<conversation_context>\n");
-    out.push_str(&crate::utils::foreground::wrap_xml_cdata(
-        "initial_request",
-        initial_request,
-    ));
-    out.push('\n');
-    out.push_str(&crate::utils::foreground::wrap_xml_cdata(
-        "initial_response",
-        initial_response,
-    ));
+    let mut out = format!(
+        "<conversation_context>\n{}\n{}",
+        wrap_xml_cdata("initial_request", initial_request),
+        wrap_xml_cdata("initial_response", initial_response),
+    );
     for turn in history.iter().rev().take(MAX_CONVERSATION_TURNS).rev() {
         let role = if turn.role == "assistant" {
             "assistant"
@@ -321,9 +294,8 @@ fn render_assistant_conversation_context(
             "user"
         };
         out.push_str(&format!(
-            "\n<turn role=\"{}\">{}</turn>",
-            role,
-            crate::utils::foreground::wrap_xml_cdata("content", turn.content.trim())
+            "\n<turn role=\"{role}\">{}</turn>",
+            wrap_xml_cdata("content", turn.content.trim())
         ));
     }
     out.push_str("\n</conversation_context>");
@@ -345,11 +317,12 @@ fn build_conversation_user_content(
 }
 
 fn normalized_search_query(request: &str) -> String {
-    let trimmed = request
-        .trim()
-        .trim_matches(|ch: char| ch.is_whitespace() || "，。！？,.!?：:".contains(ch));
+    fn trim_punct(s: &str) -> &str {
+        s.trim_matches(|c: char| c.is_whitespace() || "，。！？,.!?：:".contains(c))
+    }
+    let trimmed = trim_punct(request.trim());
     let lower = trimmed.to_lowercase();
-    let prefixes = [
+    for prefix in [
         "请你帮我查一下",
         "请帮我查一下",
         "你帮我查一下",
@@ -361,12 +334,9 @@ fn normalized_search_query(request: &str) -> String {
         "look up ",
         "search for ",
         "search ",
-    ];
-    for prefix in prefixes {
+    ] {
         if lower.starts_with(prefix) {
-            let byte_len = prefix.len();
-            let candidate = trimmed[byte_len..]
-                .trim_matches(|ch: char| ch.is_whitespace() || "，。！？,.!?：:".contains(ch));
+            let candidate = trim_punct(&trimmed[prefix.len()..]);
             if !candidate.is_empty() {
                 return candidate.to_string();
             }
@@ -376,11 +346,7 @@ fn normalized_search_query(request: &str) -> String {
 }
 
 fn truncate_search_part(value: &str, max_chars: usize) -> String {
-    let value = value.trim();
-    if value.chars().count() <= max_chars {
-        return value.to_string();
-    }
-    value.chars().take(max_chars).collect()
+    value.trim().chars().take(max_chars).collect()
 }
 
 fn contextual_search_query(request: &str, conversation: Option<ConversationContext<'_>>) -> String {
@@ -388,26 +354,24 @@ fn contextual_search_query(request: &str, conversation: Option<ConversationConte
     let Some(conversation) = conversation else {
         return latest;
     };
-
     let initial = normalized_search_query(conversation.initial_request);
     let recent_user = conversation
         .history
         .iter()
         .rev()
-        .find(|turn| turn.role == "user")
-        .map(|turn| normalized_search_query(&turn.content))
-        .filter(|turn| !turn.eq_ignore_ascii_case(&initial));
-
+        .find(|t| t.role == "user")
+        .map(|t| normalized_search_query(&t.content))
+        .filter(|t| !t.eq_ignore_ascii_case(&initial));
     let mut parts = vec![truncate_search_part(&initial, 280)];
-    if let Some(recent_user) = recent_user {
-        parts.push(truncate_search_part(&recent_user, 220));
+    if let Some(recent) = recent_user {
+        parts.push(truncate_search_part(&recent, 220));
     }
     if !latest.eq_ignore_ascii_case(&initial) {
         parts.push(truncate_search_part(&latest, 360));
     }
     parts
         .into_iter()
-        .filter(|part| !part.is_empty())
+        .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join("；后续问题：")
 }
@@ -419,23 +383,18 @@ fn build_assistant_request_options(
     has_image_context: bool,
     stream_event: &'static str,
 ) -> LlmRequestOptions<'static> {
-    let stream_total_timeout_secs = if use_native_search || has_image_context {
-        ASSISTANT_EXTENDED_STREAM_TOTAL_TIMEOUT_SECS
-    } else {
-        ASSISTANT_SIMPLE_STREAM_TOTAL_TIMEOUT_SECS
-    };
-
     LlmRequestOptions {
-        auth_context: None,
         stream: true,
-        json_output: false,
         reasoning_mode,
         stream_event: Some(stream_event),
         session_id: Some(session_id),
         web_search: use_native_search,
-        openai_fast_mode: false,
-        stream_progress_timeout_secs: None,
-        stream_total_timeout_secs: Some(stream_total_timeout_secs),
+        stream_total_timeout_secs: Some(if use_native_search || has_image_context {
+            ASSISTANT_EXTENDED_STREAM_TOTAL_TIMEOUT_SECS
+        } else {
+            ASSISTANT_SIMPLE_STREAM_TOTAL_TIMEOUT_SECS
+        }),
+        ..Default::default()
     }
 }
 
@@ -445,22 +404,24 @@ struct AssistantWebSearchDecision {
     reason: &'static str,
 }
 
+impl AssistantWebSearchDecision {
+    const fn new(should_search: bool, reason: &'static str) -> Self {
+        Self {
+            should_search,
+            reason,
+        }
+    }
+}
+
 fn decide_assistant_web_search(
     asr_text: &str,
     selected_text: Option<&str>,
 ) -> AssistantWebSearchDecision {
     let query = asr_text.trim().to_lowercase();
-    let has_selection = selected_text
-        .map(str::trim)
-        .is_some_and(|value| !value.is_empty());
-
+    let has_selection = selected_text.map(str::trim).is_some_and(|v| !v.is_empty());
     if query.is_empty() {
-        return AssistantWebSearchDecision {
-            should_search: false,
-            reason: "empty_request",
-        };
+        return AssistantWebSearchDecision::new(false, "empty_request");
     }
-
     if contains_any(
         &query,
         &[
@@ -479,12 +440,8 @@ fn decide_assistant_web_search(
             "don't search",
         ],
     ) {
-        return AssistantWebSearchDecision {
-            should_search: false,
-            reason: "explicit_no_search",
-        };
+        return AssistantWebSearchDecision::new(false, "explicit_no_search");
     }
-
     if contains_any(
         &query,
         &[
@@ -504,19 +461,11 @@ fn decide_assistant_web_search(
             "browse",
         ],
     ) {
-        return AssistantWebSearchDecision {
-            should_search: true,
-            reason: "explicit_search",
-        };
+        return AssistantWebSearchDecision::new(true, "explicit_search");
     }
-
     if is_generation_or_editing_request(&query, has_selection) {
-        return AssistantWebSearchDecision {
-            should_search: false,
-            reason: "generation_or_editing",
-        };
+        return AssistantWebSearchDecision::new(false, "generation_or_editing");
     }
-
     if contains_any(
         &query,
         &[
@@ -563,12 +512,8 @@ fn decide_assistant_web_search(
             "schedule",
         ],
     ) {
-        return AssistantWebSearchDecision {
-            should_search: true,
-            reason: "realtime_or_freshness",
-        };
+        return AssistantWebSearchDecision::new(true, "realtime_or_freshness");
     }
-
     if contains_any(
         &query,
         &[
@@ -595,16 +540,9 @@ fn decide_assistant_web_search(
             "has been released",
         ],
     ) {
-        return AssistantWebSearchDecision {
-            should_search: true,
-            reason: "factual_verification",
-        };
+        return AssistantWebSearchDecision::new(true, "factual_verification");
     }
-
-    AssistantWebSearchDecision {
-        should_search: false,
-        reason: "no_search_intent",
-    }
+    AssistantWebSearchDecision::new(false, "no_search_intent")
 }
 
 fn assistant_search_for_mode(
@@ -615,28 +553,18 @@ fn assistant_search_for_mode(
     selected_text: Option<&str>,
 ) -> AssistantWebSearchDecision {
     if !enabled {
-        return AssistantWebSearchDecision {
-            should_search: false,
-            reason: "web_search_disabled",
-        };
+        return AssistantWebSearchDecision::new(false, "web_search_disabled");
     }
-
     let baseline = decide_assistant_web_search(request, selected_text);
     if matches!(baseline.reason, "explicit_search" | "explicit_no_search") {
         return baseline;
     }
     if !automatic {
-        return AssistantWebSearchDecision {
-            should_search: true,
-            reason: "fixed_on",
-        };
+        return AssistantWebSearchDecision::new(true, "fixed_on");
     }
-    routing
-        .map(|should_search| AssistantWebSearchDecision {
-            should_search,
-            reason: "jev_routing",
-        })
-        .unwrap_or(baseline)
+    routing.map_or(baseline, |s| {
+        AssistantWebSearchDecision::new(s, "jev_routing")
+    })
 }
 
 fn is_generation_or_editing_request(query: &str, has_selection: bool) -> bool {
@@ -695,7 +623,7 @@ fn is_generation_or_editing_request(query: &str, has_selection: bool) -> bool {
 }
 
 fn contains_any(value: &str, patterns: &[&str]) -> bool {
-    patterns.iter().any(|pattern| value.contains(pattern))
+    patterns.iter().any(|p| value.contains(p))
 }
 
 struct ThirdPartySearchOutput {
@@ -709,65 +637,38 @@ async fn run_third_party_search(
     query: &str,
 ) -> Result<ThirdPartySearchOutput, String> {
     let max = ws.max_results;
+    let key = || state.read_web_search_api_key(ws.provider.cache_key());
+    let plain = |results| {
+        Ok(ThirdPartySearchOutput {
+            results,
+            google_search_entry_point: None,
+        })
+    };
     match ws.provider {
         WebSearchProvider::Bing => {
-            let results =
-                super::bing_search_service::search(&state.http_client, query, max).await?;
-            Ok(ThirdPartySearchOutput {
-                results,
-                google_search_entry_point: None,
-            })
+            plain(super::bing_search_service::search(&state.http_client, query, max).await?)
         }
         WebSearchProvider::Exa => {
-            let results = web_search_service::exa_search(
-                &state.http_client,
-                &state.read_web_search_api_key(ws.provider.cache_key()),
-                query,
-                max,
-            )
-            .await?;
-            Ok(ThirdPartySearchOutput {
-                results,
-                google_search_entry_point: None,
-            })
+            plain(web_search_service::exa_search(&state.http_client, &key(), query, max).await?)
         }
-        WebSearchProvider::Keenable => {
-            let results = web_search_service::keenable_search(
-                &state.http_client,
-                &state.read_web_search_api_key(ws.provider.cache_key()),
-                query,
-                max,
-            )
-            .await?;
-            Ok(ThirdPartySearchOutput {
-                results,
-                google_search_entry_point: None,
-            })
-        }
+        WebSearchProvider::Keenable => plain(
+            web_search_service::keenable_search(&state.http_client, &key(), query, max).await?,
+        ),
         WebSearchProvider::Tavily => {
-            let api_key = state.read_web_search_api_key(ws.provider.cache_key());
-            if api_key.trim().is_empty() {
-                return Err("SEARCH_AUTH_REQUIRED: Tavily".to_string());
+            let k = key();
+            if k.trim().is_empty() {
+                return Err("SEARCH_AUTH_REQUIRED: Tavily".into());
             }
-            let results =
-                web_search_service::tavily_search(&state.http_client, &api_key, query, max).await?;
-            Ok(ThirdPartySearchOutput {
-                results,
-                google_search_entry_point: None,
-            })
+            plain(web_search_service::tavily_search(&state.http_client, &k, query, max).await?)
         }
         WebSearchProvider::Google => {
-            let api_key = state.read_web_search_api_key(ws.provider.cache_key());
-            if api_key.trim().is_empty() {
-                return Err("SEARCH_AUTH_REQUIRED: Google".to_string());
+            let k = key();
+            if k.trim().is_empty() {
+                return Err("SEARCH_AUTH_REQUIRED: Google".into());
             }
-            let grounded = web_search_service::google_grounded_search(
-                &state.http_client,
-                &api_key,
-                query,
-                max,
-            )
-            .await?;
+            let grounded =
+                web_search_service::google_grounded_search(&state.http_client, &k, query, max)
+                    .await?;
             Ok(ThirdPartySearchOutput {
                 results: grounded.results,
                 google_search_entry_point: Some(grounded.search_entry_point_html),
@@ -1136,120 +1037,26 @@ async fn generate_content_inner(
     };
 
     let screen_context = async {
-        let reusable_screen_description =
-            request_context.reusable_screen_context_description(screen_context_enabled);
-        let needs_screen_capture = screen_context_enabled && reusable_screen_description.is_none();
-        let image_support_cache_key = llm_provider::image_support_cache_key(&endpoint);
-        let cached_image_support = state.assistant_image_support(&image_support_cache_key);
-        let probed_image_support = if needs_screen_capture && cached_image_support.is_none() {
-            let support = llm_provider::probe_image_support_from_provider_metadata(
-                &state.http_client,
-                &endpoint,
-                &api_key,
-            )
-            .await;
-            if let Some(supported) = support {
-                state.set_assistant_image_support(image_support_cache_key.clone(), supported);
-                log::info!(
-                    "根据模型元数据识别图片输入支持: provider={}, model={}, supported={}",
-                    endpoint.provider,
-                    endpoint.model,
-                    supported
-                );
-            }
-            support
-        } else {
-            None
-        };
-        let effective_image_support = grok_build_oauth_service::resolve_image_support_for_request(
+        let reusable = request_context.reusable_screen_context_description(screen_context_enabled);
+        let needs_capture = screen_context_enabled && reusable.is_none();
+        let (images, desc, cache_key) = screen_vision_service::prepare_screen_context(
+            state,
+            app_handle,
+            &endpoint,
             &api_key,
-            cached_image_support.or(probed_image_support),
-        );
-        let screen_vision_enabled = screen_vision_service::is_enabled(state);
-
-        let foreground_still_matches = || {
-            let current = crate::utils::foreground::get_foreground_app();
-            request_context.foreground_matches(current.as_ref())
-        };
-        let mut images = if needs_screen_capture
-            && (effective_image_support != Some(false) || screen_vision_enabled)
-            && foreground_still_matches()
-        {
-            match screen_capture_service::capture_full_screen_context_async().await {
-                Ok(captured) if foreground_still_matches() => {
-                    if !captured.is_empty() {
-                        log::info!("助手模式已附带屏幕截图上下文: {} 张", captured.len());
-                    }
-                    captured
-                        .into_iter()
-                        .map(|image| LlmImageInput {
-                            mime_type: image.mime_type,
-                            data_base64: image.data_base64,
-                        })
-                        .collect::<Vec<_>>()
-                }
-                Ok(_) => {
-                    log::warn!("助手截图后前台窗口已变化，丢弃截图并继续纯文本请求");
-                    Vec::new()
-                }
-                Err(err) => {
-                    log::warn!("截取屏幕上下文失败，继续纯文本助手请求: {}", err);
-                    llm_client::emit_api_warning(
-                        app_handle,
-                        "助手屏幕截图失败，已继续回答，但未使用屏幕上下文。",
-                        warning_session_id,
-                    );
-                    Vec::new()
-                }
-            }
-        } else {
-            if needs_screen_capture
-                && effective_image_support == Some(false)
-                && !screen_vision_enabled
-            {
-                log::info!(
-                "当前助手模型不支持图片输入且视觉代理已关闭，跳过屏幕截图上下文: provider={}, model={}",
-                endpoint.provider,
-                endpoint.model
-            );
-            } else if needs_screen_capture && !foreground_still_matches() {
-                log::warn!("助手截图已跳过：前台窗口已离开录音开始时的目标应用");
-            }
-            Vec::new()
-        };
-
-        let screen_description = if let Some(description) = reusable_screen_description {
-            log::info!(
-                "助手复用前置润色视觉描述: {}字符",
-                description.chars().count()
-            );
-            Some(description)
-        } else if effective_image_support == Some(false) && !images.is_empty() {
-            match screen_vision_service::describe_images(state, app_handle, &images).await {
-                Ok(description) => {
-                    images.clear();
-                    Some(description)
-                }
-                Err(err) => {
-                    log::warn!("助手视觉代理读取失败，继续无屏幕上下文请求: {}", err);
-                    llm_client::emit_api_warning(
-                        app_handle,
-                        "助手视觉服务失败，已继续回答，但未使用屏幕上下文。请检查视觉服务设置。",
-                        warning_session_id,
-                    );
-                    images.clear();
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        (
-            images,
-            screen_description,
-            image_support_cache_key,
-            needs_screen_capture,
+            needs_capture,
+            reusable,
+            || {
+                request_context
+                    .foreground_matches(crate::utils::foreground::get_foreground_app().as_ref())
+            },
+            crate::services::screen_capture_service::capture_full_screen_context_async,
+            "助手屏幕截图失败，已继续回答，但未使用屏幕上下文。",
+            "助手视觉服务失败，已继续回答，但未使用屏幕上下文。请检查视觉服务设置。",
+            warning_session_id,
         )
+        .await;
+        (images, desc, cache_key, needs_capture)
     };
 
     let (
@@ -1299,8 +1106,6 @@ async fn generate_content_inner(
         text: user_content.clone(),
         images,
     };
-    let has_image_context = !user_input.images.is_empty();
-
     let request_options = LlmRequestOptions {
         auth_context: Some((app_handle, state)),
         openai_fast_mode: config.openai_fast_mode,
@@ -1308,19 +1113,42 @@ async fn generate_content_inner(
             config.assistant_reasoning_mode(),
             session_id,
             use_native_search,
-            has_image_context,
+            !user_input.images.is_empty(),
             stream_event,
         )
     };
-    let body = llm_client::build_llm_body(&endpoint, &system_prompt, &user_input, request_options);
+    #[allow(clippy::too_many_arguments)]
+    async fn send_request(
+        state: &AppState,
+        endpoint: &llm_provider::LlmEndpoint,
+        api_key: &str,
+        system_prompt: &str,
+        input: &LlmUserInput,
+        len: usize,
+        app_handle: &tauri::AppHandle,
+        opts: LlmRequestOptions<'_>,
+    ) -> Result<String, String> {
+        let body = llm_client::build_llm_body(endpoint, system_prompt, input, opts);
+        llm_client::send_llm_request(
+            &state.http_client,
+            endpoint,
+            api_key,
+            &body,
+            len,
+            Some(app_handle),
+            opts,
+        )
+        .await
+    }
 
-    let content = match llm_client::send_llm_request(
-        &state.http_client,
+    let content = match send_request(
+        state,
         &endpoint,
         &api_key,
-        &body,
+        &system_prompt,
+        &user_input,
         user_content.len(),
-        Some(app_handle),
+        app_handle,
         request_options,
     )
     .await
@@ -1336,47 +1164,28 @@ async fn generate_content_inner(
                 && llm_provider::looks_like_image_input_unsupported_error(&err) =>
         {
             log::warn!(
-                "当前模型不支持图片输入，回退到纯文本助手请求: provider={}, model={}, err={}",
+                "当前模型不支持图片输入，回退到纯文本助手请求: provider={}, model={}, err={err}",
                 endpoint.provider,
-                endpoint.model,
-                err
+                endpoint.model
             );
             state.set_assistant_image_support(image_support_cache_key.clone(), false);
-            let fallback_text =
-                match screen_vision_service::describe_images(state, app_handle, &user_input.images)
-                    .await
-                {
-                    Ok(description) => {
-                        log::info!("助手已通过视觉代理保留屏幕上下文");
-                        screen_vision_service::with_screen_description(&user_content, &description)
-                    }
-                    Err(vision_err) => {
-                        log::warn!("助手视觉代理不可用，继续无屏幕上下文请求: {}", vision_err);
-                        llm_client::emit_api_warning(
-                        app_handle,
-                        "助手视觉服务失败，已继续回答，但未使用屏幕上下文。请检查视觉服务设置。",
-                            warning_session_id,
-                    );
-                        screen_vision_service::without_screen_context(&user_content)
-                    }
-                };
-            let fallback_input = LlmUserInput {
-                text: fallback_text,
-                images: Vec::new(),
-            };
-            let fallback_body = llm_client::build_llm_body(
-                &endpoint,
-                &system_prompt,
-                &fallback_input,
-                request_options,
-            );
-            llm_client::send_llm_request(
-                &state.http_client,
+            let fallback_text = screen_vision_service::fallback_text_after_image_rejection(
+                state,
+                app_handle,
+                &user_input.images,
+                &user_content,
+                "助手视觉服务失败，已继续回答，但未使用屏幕上下文。请检查视觉服务设置。",
+                warning_session_id,
+            )
+            .await;
+            send_request(
+                state,
                 &endpoint,
                 &api_key,
-                &fallback_body,
+                &system_prompt,
+                &LlmUserInput::from(fallback_text.as_str()),
                 user_content.len(),
-                Some(app_handle),
+                app_handle,
                 request_options,
             )
             .await
@@ -1386,34 +1195,27 @@ async fn generate_content_inner(
             if use_native_search && llm_provider::looks_like_web_search_unsupported_error(&err) =>
         {
             log::warn!(
-                "当前模型不支持联网搜索工具，去掉 web_search 重试: provider={}, model={}, err={}",
+                "当前模型不支持联网搜索工具，去掉 web_search 重试: provider={}, model={}, err={err}",
                 endpoint.provider,
-                endpoint.model,
-                err
+                endpoint.model
             );
-            let fallback_options = LlmRequestOptions {
-                web_search: false,
-                ..request_options
-            };
             llm_client::emit_api_warning(
                 app_handle,
                 "当前模型不支持联网搜索，已继续回答，但未查询网络。请更换搜索服务或模型。",
                 warning_session_id,
             );
-            let fallback_body = llm_client::build_llm_body(
-                &endpoint,
-                &system_prompt,
-                &user_input,
-                fallback_options,
-            );
-            llm_client::send_llm_request(
-                &state.http_client,
+            send_request(
+                state,
                 &endpoint,
                 &api_key,
-                &fallback_body,
+                &system_prompt,
+                &user_input,
                 user_content.len(),
-                Some(app_handle),
-                fallback_options,
+                app_handle,
+                LlmRequestOptions {
+                    web_search: false,
+                    ..request_options
+                },
             )
             .await
             .map_err(AppError::Other)?

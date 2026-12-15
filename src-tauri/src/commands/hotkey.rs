@@ -57,18 +57,16 @@ enum HotkeyBackend {
 }
 
 fn classify_backend(spec: &HotkeySpec) -> HotkeyBackend {
-    if is_toggle_mode() {
-        match spec {
-            HotkeySpec::ModifierOnly { .. } => HotkeyBackend::LowLevelHook,
-            HotkeySpec::Standard {
-                force_low_level_hook: true,
-                ..
-            } => HotkeyBackend::LowLevelHook,
-            HotkeySpec::Standard { .. } => HotkeyBackend::RegisterHotKey,
-        }
+    if is_toggle_mode() && !spec.force_low_level_hook() {
+        HotkeyBackend::RegisterHotKey
     } else {
         HotkeyBackend::LowLevelHook
     }
+}
+
+#[cfg(target_os = "windows")]
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 #[cfg(target_os = "windows")]
@@ -86,26 +84,22 @@ fn dispatch_channel() -> &'static std::sync::mpsc::Sender<DispatchEvent> {
             .name("hotkey-dispatch".into())
             .spawn(move || {
                 for event in rx {
-                    match event {
-                        DispatchEvent::Press(state, msg) => {
-                            dispatch_hotkey_press(
-                                &state.app_handle,
-                                &state.gate,
-                                state.trigger,
-                                &msg,
-                                state.spec.label(),
-                            );
-                        }
-                        DispatchEvent::Release(state, msg) => {
-                            dispatch_hotkey_release(
-                                &state.app_handle,
-                                &state.gate,
-                                state.trigger,
-                                &msg,
-                                state.spec.label(),
-                            );
-                        }
-                    }
+                    let (state, msg, is_press) = match event {
+                        DispatchEvent::Press(s, m) => (s, m, true),
+                        DispatchEvent::Release(s, m) => (s, m, false),
+                    };
+                    let f = if is_press {
+                        dispatch_hotkey_press
+                    } else {
+                        dispatch_hotkey_release
+                    };
+                    f(
+                        &state.app_handle,
+                        &state.gate,
+                        state.trigger,
+                        &msg,
+                        state.spec.label(),
+                    );
                 }
             })
             .expect("failed to start hotkey dispatch worker");
@@ -120,30 +114,24 @@ fn send_dispatch(event: DispatchEvent) {
 
 #[cfg(target_os = "windows")]
 fn probe_system_hotkey_conflict(spec: &HotkeySpec) -> Option<String> {
-    let (win_mods, vk) = match spec {
-        HotkeySpec::Standard {
-            modifiers, main_vk, ..
-        } if !spec.force_low_level_hook() => {
-            let mut m = 0u32;
-            if modifiers.has_ctrl() {
-                m |= MOD_CONTROL;
-            }
-            if modifiers.has_alt() {
-                m |= MOD_ALT;
-            }
-            if modifiers.has_shift() {
-                m |= MOD_SHIFT;
-            }
-            if modifiers.has_super() {
-                m |= MOD_WIN;
-            }
-            (m, *main_vk as u32)
-        }
-
-        _ => return None,
+    let HotkeySpec::Standard {
+        modifiers,
+        main_vk,
+        force_low_level_hook: false,
+        ..
+    } = spec
+    else {
+        return None;
     };
 
-    let ok = unsafe { RegisterHotKey(std::ptr::null_mut(), PROBE_HOTKEY_ID, win_mods, vk) };
+    let ok = unsafe {
+        RegisterHotKey(
+            std::ptr::null_mut(),
+            PROBE_HOTKEY_ID,
+            modifiers.to_win_mods(0),
+            *main_vk as u32,
+        )
+    };
     if ok != 0 {
         unsafe { UnregisterHotKey(std::ptr::null_mut(), PROBE_HOTKEY_ID) };
         None
@@ -161,14 +149,11 @@ enum HotkeySpec {
         label: String,
         required_modifiers: Vec<ModifierKey>,
     },
-
     Standard {
         label: String,
         modifiers: ShortcutModifiers,
         main_vk: u16,
-
         force_low_level_hook: bool,
-
         consume_main_key: bool,
     },
 }
@@ -176,8 +161,7 @@ enum HotkeySpec {
 impl HotkeySpec {
     fn label(&self) -> &str {
         match self {
-            Self::ModifierOnly { label, .. } => label,
-            Self::Standard { label, .. } => label,
+            Self::ModifierOnly { label, .. } | Self::Standard { label, .. } => label,
         }
     }
 
@@ -252,38 +236,31 @@ impl ModifierKey {
     }
 
     #[cfg(target_os = "windows")]
-    fn matches_vk(self, physical_vk: u32) -> bool {
-        let vk = physical_vk as u16;
+    fn vks(self) -> &'static [u16] {
         match self {
-            Self::Ctrl => vk == VK_LCONTROL || vk == VK_RCONTROL,
-            Self::LeftCtrl => vk == VK_LCONTROL,
-            Self::RightCtrl => vk == VK_RCONTROL,
-            Self::Alt => vk == VK_LMENU || vk == VK_RMENU,
-            Self::LeftAlt => vk == VK_LMENU,
-            Self::RightAlt => vk == VK_RMENU,
-            Self::Shift => vk == VK_LSHIFT || vk == VK_RSHIFT,
-            Self::Super => vk == VK_LWIN || vk == VK_RWIN,
+            Self::Ctrl => &[VK_LCONTROL, VK_RCONTROL],
+            Self::LeftCtrl => &[VK_LCONTROL],
+            Self::RightCtrl => &[VK_RCONTROL],
+            Self::Alt => &[VK_LMENU, VK_RMENU],
+            Self::LeftAlt => &[VK_LMENU],
+            Self::RightAlt => &[VK_RMENU],
+            Self::Shift => &[VK_LSHIFT, VK_RSHIFT],
+            Self::Super => &[VK_LWIN, VK_RWIN],
         }
     }
 
     #[cfg(target_os = "windows")]
+    fn matches_vk(self, physical_vk: u32) -> bool {
+        self.vks().contains(&(physical_vk as u16))
+    }
+
+    #[cfg(target_os = "windows")]
     fn is_physically_down(self) -> bool {
-        match self {
-            Self::Ctrl => {
-                is_key_physically_down(VK_LCONTROL) || is_key_physically_down(VK_RCONTROL)
-            }
-            Self::LeftCtrl => is_key_physically_down(VK_LCONTROL),
-            Self::RightCtrl => is_key_physically_down(VK_RCONTROL),
-            Self::Alt => is_key_physically_down(VK_LMENU) || is_key_physically_down(VK_RMENU),
-            Self::LeftAlt => is_key_physically_down(VK_LMENU),
-            Self::RightAlt => is_key_physically_down(VK_RMENU),
-            Self::Shift => is_key_physically_down(VK_LSHIFT) || is_key_physically_down(VK_RSHIFT),
-            Self::Super => is_key_physically_down(VK_LWIN) || is_key_physically_down(VK_RWIN),
-        }
+        self.vks().iter().any(|&vk| is_key_physically_down(vk))
     }
 
     fn is_alt(self) -> bool {
-        matches!(self, Self::Alt | Self::LeftAlt | Self::RightAlt)
+        self.family() == ModifierFamily::Alt
     }
 
     fn is_super(self) -> bool {
@@ -323,20 +300,12 @@ impl ShortcutModifiers {
         self.keys.is_empty()
     }
 
-    fn has_ctrl(&self) -> bool {
-        self.keys
-            .iter()
-            .any(|key| key.family() == ModifierFamily::Ctrl)
+    fn has_family(&self, family: ModifierFamily) -> bool {
+        self.keys.iter().any(|key| key.family() == family)
     }
 
     fn has_alt(&self) -> bool {
-        self.keys
-            .iter()
-            .any(|key| key.family() == ModifierFamily::Alt)
-    }
-
-    fn has_shift(&self) -> bool {
-        self.keys.contains(&ModifierKey::Shift)
+        self.has_family(ModifierFamily::Alt)
     }
 
     fn has_super(&self) -> bool {
@@ -345,6 +314,24 @@ impl ShortcutModifiers {
 
     fn has_side_specific(&self) -> bool {
         self.keys.iter().any(|key| !key.is_generic())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn to_win_mods(&self, extra: u32) -> u32 {
+        let mut m = extra;
+        if self.has_family(ModifierFamily::Ctrl) {
+            m |= MOD_CONTROL;
+        }
+        if self.has_alt() {
+            m |= MOD_ALT;
+        }
+        if self.keys.contains(&ModifierKey::Shift) {
+            m |= MOD_SHIFT;
+        }
+        if self.has_super() {
+            m |= MOD_WIN;
+        }
+        m
     }
 }
 
@@ -387,12 +374,15 @@ fn reset_hotkey_event_gate(gate: &HotkeyEventGate) {
 #[cfg(target_os = "windows")]
 fn hotkey_gate_is_current(trigger: RecordingTrigger, gate: &Arc<HotkeyEventGate>) -> bool {
     let guard = unified_hook_state_snapshot().load_full();
-    let state = match trigger {
-        RecordingTrigger::DictationOriginal => guard.dictation.as_ref(),
-        RecordingTrigger::DictationTranslated => guard.translation.as_ref(),
-        RecordingTrigger::Assistant => guard.assistant.as_ref(),
+    let kind = match trigger {
+        RecordingTrigger::DictationOriginal => HotkeyKind::Dictation,
+        RecordingTrigger::DictationTranslated => HotkeyKind::Translation,
+        RecordingTrigger::Assistant => HotkeyKind::Assistant,
     };
-    state.is_some_and(|state| Arc::ptr_eq(&state.gate, gate))
+    guard
+        .slot(kind)
+        .as_ref()
+        .is_some_and(|s| Arc::ptr_eq(&s.gate, gate))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -415,29 +405,16 @@ fn is_toggle_mode() -> bool {
 }
 
 fn emit_recording_error(app_handle: &tauri::AppHandle, message: &str) {
-    let _ = app_handle.emit(
-        "recording-error",
-        serde_json::json!({
-            "message": message,
-        }),
-    );
+    let _ = app_handle.emit("recording-error", serde_json::json!({ "message": message }));
 }
 
 fn hotkey_warning_message(shortcut_label: &str) -> Option<String> {
     if shortcut_label.contains("Win") {
-        return Some("部分 Win 组合键可能被系统或其他软件保留。".to_string());
-    }
-    if shortcut_label == "Alt" {
-        return Some("独立 Alt 热键会阻止菜单栏激活。".to_string());
-    }
-    None
-}
-
-fn hotkey_kind_label(kind: HotkeyKind) -> &'static str {
-    match kind {
-        HotkeyKind::Dictation => "说话",
-        HotkeyKind::Translation => "翻译",
-        HotkeyKind::Assistant => "助手",
+        Some("部分 Win 组合键可能被系统或其他软件保留。".to_string())
+    } else if shortcut_label == "Alt" {
+        Some("独立 Alt 热键会阻止菜单栏激活。".to_string())
+    } else {
+        None
     }
 }
 
@@ -448,35 +425,20 @@ fn ensure_hotkey_not_conflicting(
 ) -> Result<(), AppError> {
     #[cfg(target_os = "windows")]
     {
-        let guard = match unified_hook_state_slot().lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        for (other_kind, state) in [
-            (HotkeyKind::Dictation, guard.dictation.as_ref()),
-            (HotkeyKind::Translation, guard.translation.as_ref()),
-            (HotkeyKind::Assistant, guard.assistant.as_ref()),
-        ] {
-            if other_kind == kind {
-                continue;
-            }
-            if let Some(state) = state {
-                if state.spec.label() == candidate_label {
-                    return Err(AppError::Other(format!(
-                        "快捷键 {} 已被{}热键占用，请使用不同的组合键",
-                        candidate_label,
-                        hotkey_kind_label(other_kind)
-                    )));
-                }
+        let guard = lock_unpoisoned(unified_hook_state_slot());
+        for (other_kind, state) in guard.entries() {
+            if other_kind != kind && state.is_some_and(|s| s.spec.label() == candidate_label) {
+                return Err(AppError::Other(format!(
+                    "快捷键 {} 已被{}热键占用，请使用不同的组合键",
+                    candidate_label,
+                    other_kind.label()
+                )));
             }
         }
     }
 
     #[cfg(not(target_os = "windows"))]
-    {
-        let _ = kind;
-        let _ = candidate_label;
-    }
+    let _ = (kind, candidate_label);
 
     Ok(())
 }
@@ -485,10 +447,9 @@ fn update_hotkey_diagnostic<F>(app_handle: &tauri::AppHandle, update: F)
 where
     F: FnOnce(&mut crate::state::HotkeyDiagnosticState),
 {
-    let state = app_handle.state::<AppState>();
-    let (_, snapshot) = state.update_hotkey_diagnostic(|diagnostic| {
-        update(diagnostic);
-    });
+    let (_, snapshot) = app_handle
+        .state::<AppState>()
+        .update_hotkey_diagnostic(update);
     let _ = app_handle.emit("hotkey-diagnostic", snapshot);
 }
 
@@ -504,6 +465,25 @@ fn update_hotkey_diagnostic_for_trigger<F>(
     }
 }
 
+fn record_registration_error(
+    app_handle: &tauri::AppHandle,
+    shortcut: String,
+    err: &AppError,
+    warning: Option<String>,
+) {
+    let now_ms = now_unix_ms();
+    update_hotkey_diagnostic(app_handle, |diagnostic| {
+        diagnostic.shortcut = shortcut;
+        diagnostic.registered = false;
+        diagnostic.backend = "none".to_string();
+        diagnostic.is_pressed = false;
+        diagnostic.last_error = Some(err.to_string());
+        diagnostic.warning = warning;
+        diagnostic.last_event = Some("error".to_string());
+        diagnostic.last_event_at_ms = Some(now_ms);
+    });
+}
+
 #[cfg(target_os = "windows")]
 struct UnifiedHookState {
     app_handle: tauri::AppHandle,
@@ -512,13 +492,9 @@ struct UnifiedHookState {
     gate: Arc<HotkeyEventGate>,
     backend: HotkeyBackend,
     reg_hotkey_id: Option<i32>,
-
     key_down: Vec<AtomicBool>,
-
     activated: AtomicBool,
-
     tainted: AtomicBool,
-
     modifier_leaked: AtomicBool,
 }
 
@@ -532,8 +508,42 @@ struct UnifiedHookBundle {
 
 #[cfg(target_os = "windows")]
 impl UnifiedHookBundle {
+    fn slot(&self, kind: HotkeyKind) -> &Option<Arc<UnifiedHookState>> {
+        match kind {
+            HotkeyKind::Dictation => &self.dictation,
+            HotkeyKind::Translation => &self.translation,
+            HotkeyKind::Assistant => &self.assistant,
+        }
+    }
+
+    fn slot_mut(&mut self, kind: HotkeyKind) -> &mut Option<Arc<UnifiedHookState>> {
+        match kind {
+            HotkeyKind::Dictation => &mut self.dictation,
+            HotkeyKind::Translation => &mut self.translation,
+            HotkeyKind::Assistant => &mut self.assistant,
+        }
+    }
+
+    fn entries(&self) -> [(HotkeyKind, Option<&Arc<UnifiedHookState>>); 3] {
+        [
+            (HotkeyKind::Dictation, self.dictation.as_ref()),
+            (HotkeyKind::Translation, self.translation.as_ref()),
+            (HotkeyKind::Assistant, self.assistant.as_ref()),
+        ]
+    }
+
+    fn states(&self) -> impl Iterator<Item = &Arc<UnifiedHookState>> {
+        [
+            self.dictation.as_ref(),
+            self.translation.as_ref(),
+            self.assistant.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     fn is_empty(&self) -> bool {
-        self.dictation.is_none() && self.translation.is_none() && self.assistant.is_none()
+        self.states().next().is_none()
     }
 }
 
@@ -542,6 +552,19 @@ enum HotkeyKind {
     Dictation,
     Translation,
     Assistant,
+}
+
+impl HotkeyKind {
+    #[cfg(target_os = "windows")]
+    const ALL: [Self; 3] = [Self::Dictation, Self::Translation, Self::Assistant];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Dictation => "说话",
+            Self::Translation => "翻译",
+            Self::Assistant => "助手",
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -557,36 +580,19 @@ fn unified_hook_state_snapshot() -> &'static arc_swap::ArcSwap<UnifiedHookBundle
 }
 
 #[cfg(target_os = "windows")]
-fn publish_unified_hook_state_snapshot(bundle: &UnifiedHookBundle) {
-    unified_hook_state_snapshot().store(Arc::new(bundle.clone()));
-}
-
-#[cfg(target_os = "windows")]
 fn set_unified_hook_state(
     kind: HotkeyKind,
     state: Option<Arc<UnifiedHookState>>,
 ) -> Option<Arc<UnifiedHookState>> {
-    let mut guard = match unified_hook_state_slot().lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    let slot = match kind {
-        HotkeyKind::Dictation => &mut guard.dictation,
-        HotkeyKind::Translation => &mut guard.translation,
-        HotkeyKind::Assistant => &mut guard.assistant,
-    };
-    let previous = std::mem::replace(slot, state);
-    publish_unified_hook_state_snapshot(&guard);
+    let mut guard = lock_unpoisoned(unified_hook_state_slot());
+    let previous = std::mem::replace(guard.slot_mut(kind), state);
+    unified_hook_state_snapshot().store(Arc::new(guard.clone()));
     previous
 }
 
 #[cfg(target_os = "windows")]
 fn get_unified_hook_states() -> UnifiedHookBundle {
-    let guard = match unified_hook_state_slot().lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    guard.clone()
+    lock_unpoisoned(unified_hook_state_slot()).clone()
 }
 
 #[cfg(target_os = "windows")]
@@ -610,48 +616,59 @@ fn send_synthetic_key_up(vk: u16) {
             },
         },
     };
+    unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
+}
 
-    unsafe {
-        SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+#[cfg(target_os = "windows")]
+fn cleanup_leaked_modifiers(has_super: bool, has_alt: bool, log_cleanup: bool) {
+    if has_super {
+        if log_cleanup {
+            log::debug!("补发合成 Win key-up 修复 OS 修饰键状态");
+        }
+        send_synthetic_key_up(VK_LWIN);
+        send_synthetic_key_up(VK_RWIN);
+    }
+    if has_alt {
+        if log_cleanup {
+            log::debug!("补发合成 Alt key-up 修复 OS 修饰键状态");
+        }
+        send_synthetic_key_up(VK_LMENU);
+        send_synthetic_key_up(VK_RMENU);
     }
 }
 
 #[cfg(target_os = "windows")]
 fn is_modifier_vk(vk: u32) -> bool {
-    matches!(
-        vk as u16,
-        x if x == VK_LCONTROL
-            || x == VK_RCONTROL
-            || x == VK_LMENU
-            || x == VK_RMENU
-            || x == VK_LSHIFT
-            || x == VK_RSHIFT
-            || x == VK_LWIN
-            || x == VK_RWIN
-    )
+    [
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_LMENU,
+        VK_RMENU,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_LWIN,
+        VK_RWIN,
+    ]
+    .contains(&(vk as u16))
 }
 
 #[cfg(target_os = "windows")]
 fn is_win_vk(vk: u32) -> bool {
-    vk as u16 == VK_LWIN || vk as u16 == VK_RWIN
+    matches!(vk as u16, x if x == VK_LWIN || x == VK_RWIN)
 }
 
 #[cfg(target_os = "windows")]
 fn is_alt_vk(vk: u32) -> bool {
-    vk as u16 == VK_LMENU || vk as u16 == VK_RMENU
+    matches!(vk as u16, x if x == VK_LMENU || x == VK_RMENU)
 }
 
 #[cfg(target_os = "windows")]
 fn vk_to_required_index(spec: &HotkeySpec, vk: u32) -> Option<usize> {
-    if let HotkeySpec::ModifierOnly {
-        required_modifiers, ..
-    } = spec
-    {
-        required_modifiers
-            .iter()
-            .position(|required| required.matches_vk(vk))
-    } else {
-        None
+    match spec {
+        HotkeySpec::ModifierOnly {
+            required_modifiers, ..
+        } => required_modifiers.iter().position(|r| r.matches_vk(vk)),
+        HotkeySpec::Standard { .. } => None,
     }
 }
 
@@ -659,7 +676,7 @@ fn vk_to_required_index(spec: &HotkeySpec, vk: u32) -> Option<usize> {
 fn accepts_right_alt(required_modifiers: &[ModifierKey]) -> bool {
     required_modifiers
         .iter()
-        .any(|required| required.matches_vk(VK_RMENU as u32))
+        .any(|r| r.matches_vk(VK_RMENU as u32))
 }
 
 #[cfg(target_os = "windows")]
@@ -679,7 +696,6 @@ unsafe extern "system" fn unified_low_level_keyboard_proc(
     l_param: LPARAM,
 ) -> LRESULT {
     let pass_through = || unsafe { CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param) };
-
     if n_code != HC_ACTION as i32 {
         return pass_through();
     }
@@ -690,11 +706,9 @@ unsafe extern "system" fn unified_low_level_keyboard_proc(
     }
 
     let keyboard = unsafe { &*(l_param as *const KBDLLHOOKSTRUCT) };
-
     if keyboard.dwExtraInfo == SYNTHETIC_KEY_MARKER {
         return pass_through();
     }
-
     if keyboard.flags & 0x10 != 0 {
         IGNORED_INJECTED_COUNT.fetch_add(1, Ordering::Relaxed);
         return pass_through();
@@ -702,22 +716,15 @@ unsafe extern "system" fn unified_low_level_keyboard_proc(
 
     let message = w_param as u32;
     let is_key_down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
-    let is_key_up = matches!(message, WM_KEYUP | WM_SYSKEYUP);
-    if !is_key_down && !is_key_up {
+    if !is_key_down && !matches!(message, WM_KEYUP | WM_SYSKEYUP) {
         return pass_through();
     }
 
     let vk = keyboard.vkCode;
-
     let mut swallow = false;
-    for state in [
-        bundle.dictation.as_ref(),
-        bundle.translation.as_ref(),
-        bundle.assistant.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|s| s.backend == HotkeyBackend::LowLevelHook)
+    for state in bundle
+        .states()
+        .filter(|s| s.backend == HotkeyBackend::LowLevelHook)
     {
         swallow |= match &state.spec {
             HotkeySpec::ModifierOnly {
@@ -757,19 +764,18 @@ fn handle_modifier_only_event(
     label: &str,
     required_modifiers: &[ModifierKey],
 ) -> bool {
-    let is_required = vk_to_required_index(&state.spec, vk).is_some();
-
+    let required_idx = vk_to_required_index(&state.spec, vk);
+    let is_required = required_idx.is_some();
     let is_altgr_ctrl_companion = vk as u16 == VK_LCONTROL && accepts_right_alt(required_modifiers);
     let was_activated = state.activated.load(Ordering::Acquire);
 
     if is_key_down {
-        if is_required {
-            if let Some(idx) = vk_to_required_index(&state.spec, vk) {
-                state.key_down[idx].store(true, Ordering::Release);
-            }
-
-            let all_down = state.key_down.iter().all(|b| b.load(Ordering::Acquire));
-            if all_down && !was_activated && !state.tainted.load(Ordering::Acquire) {
+        if let Some(idx) = required_idx {
+            state.key_down[idx].store(true, Ordering::Release);
+            if state.key_down.iter().all(|b| b.load(Ordering::Acquire))
+                && !was_activated
+                && !state.tainted.load(Ordering::Acquire)
+            {
                 state.activated.store(true, Ordering::Release);
                 send_dispatch(DispatchEvent::Press(
                     state.clone(),
@@ -787,11 +793,8 @@ fn handle_modifier_only_event(
             }
         }
     } else {
-        if is_required {
-            if let Some(idx) = vk_to_required_index(&state.spec, vk) {
-                state.key_down[idx].store(false, Ordering::Release);
-            }
-
+        if let Some(idx) = required_idx {
+            state.key_down[idx].store(false, Ordering::Release);
             if was_activated {
                 state.activated.store(false, Ordering::Release);
                 send_dispatch(DispatchEvent::Release(
@@ -801,53 +804,37 @@ fn handle_modifier_only_event(
             }
         }
 
-        let any_still_down = state.key_down.iter().any(|b| b.load(Ordering::Acquire));
-        if !any_still_down {
+        if !state.key_down.iter().any(|b| b.load(Ordering::Acquire)) {
             let need_cleanup = was_activated && state.modifier_leaked.swap(false, Ordering::AcqRel);
             state.tainted.store(false, Ordering::Release);
             state.activated.store(false, Ordering::Release);
-
             if need_cleanup {
                 for required in required_modifiers {
-                    if required.is_super() {
-                        log::debug!("补发合成 Win key-up 修复 OS 修饰键状态");
-                        send_synthetic_key_up(VK_LWIN);
-                        send_synthetic_key_up(VK_RWIN);
-                    }
-                    if required.is_alt() {
-                        log::debug!("补发合成 Alt key-up 修复 OS 修饰键状态");
-                        send_synthetic_key_up(VK_LMENU);
-                        send_synthetic_key_up(VK_RMENU);
-                    }
+                    cleanup_leaked_modifiers(required.is_super(), required.is_alt(), true);
                 }
             }
         }
     }
 
     let swallow = should_swallow_modifier_only(state, vk);
-
     if is_key_down && is_required && !swallow && is_modifier_vk(vk) {
         state.modifier_leaked.store(true, Ordering::Release);
     }
-
     swallow
 }
 
 #[cfg(target_os = "windows")]
 fn should_swallow_modifier_only(state: &UnifiedHookState, vk: u32) -> bool {
-    let is_required = vk_to_required_index(&state.spec, vk).is_some();
-    if !is_required {
+    if vk_to_required_index(&state.spec, vk).is_none() {
         return false;
     }
-
     let currently_activated = state.activated.load(Ordering::Acquire);
     let any_required_down = state.key_down.iter().any(|b| b.load(Ordering::Acquire));
-
     if is_win_vk(vk) || is_alt_vk(vk) {
-        return currently_activated || any_required_down;
+        currently_activated || any_required_down
+    } else {
+        currently_activated
     }
-
-    currently_activated
 }
 
 #[cfg(target_os = "windows")]
@@ -861,48 +848,35 @@ fn handle_standard_event(
     consume_main_key: bool,
 ) -> bool {
     let is_main_key = vk as u16 == main_vk;
-
     if is_key_down && is_main_key {
-        let was_activated = state.activated.load(Ordering::Acquire);
-        if all_modifiers_down(modifiers) && !was_activated {
+        if all_modifiers_down(modifiers) && !state.activated.load(Ordering::Acquire) {
             state.activated.store(true, Ordering::Release);
             send_dispatch(DispatchEvent::Press(
                 state.clone(),
                 format!("{} 按下，开始录音", label),
             ));
         }
-    } else if !is_key_down && state.activated.load(Ordering::Acquire) {
-        let combo_broken = is_main_key || !all_modifiers_down(modifiers);
-        if combo_broken {
-            state.activated.store(false, Ordering::Release);
-            send_dispatch(DispatchEvent::Release(
-                state.clone(),
-                format!("{} 松开，停止录音", label),
-            ));
-
-            let leaked = state.modifier_leaked.swap(false, Ordering::AcqRel);
-            if leaked {
-                if modifiers.has_super() {
-                    send_synthetic_key_up(VK_LWIN);
-                    send_synthetic_key_up(VK_RWIN);
-                }
-                if modifiers.has_alt() {
-                    send_synthetic_key_up(VK_LMENU);
-                    send_synthetic_key_up(VK_RMENU);
-                }
-            }
+    } else if !is_key_down
+        && state.activated.load(Ordering::Acquire)
+        && (is_main_key || !all_modifiers_down(modifiers))
+    {
+        state.activated.store(false, Ordering::Release);
+        send_dispatch(DispatchEvent::Release(
+            state.clone(),
+            format!("{} 松开，停止录音", label),
+        ));
+        if state.modifier_leaked.swap(false, Ordering::AcqRel) {
+            cleanup_leaked_modifiers(modifiers.has_super(), modifiers.has_alt(), false);
         }
     }
 
     let currently_activated = state.activated.load(Ordering::Acquire);
-
     if is_key_down
         && !currently_activated
         && ((is_win_vk(vk) && modifiers.has_super()) || (is_alt_vk(vk) && modifiers.has_alt()))
     {
         state.modifier_leaked.store(true, Ordering::Release);
     }
-
     is_main_key && (consume_main_key || currently_activated)
 }
 
@@ -936,20 +910,63 @@ fn reg_hotkey_cmd_channel() -> &'static (
 }
 
 #[cfg(target_os = "windows")]
-struct RegisterHotkeyBackend {
+struct Win32MsgThread {
     thread_id: u32,
     handle: JoinHandle<()>,
 }
 
 #[cfg(target_os = "windows")]
-fn reg_backend_slot() -> &'static Mutex<Option<RegisterHotkeyBackend>> {
-    static SLOT: OnceLock<Mutex<Option<RegisterHotkeyBackend>>> = OnceLock::new();
+fn reg_backend_slot() -> &'static Mutex<Option<Win32MsgThread>> {
+    static SLOT: OnceLock<Mutex<Option<Win32MsgThread>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
 #[cfg(target_os = "windows")]
+fn monitor_slot() -> &'static Mutex<Option<Win32MsgThread>> {
+    static SLOT: OnceLock<Mutex<Option<Win32MsgThread>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(target_os = "windows")]
+fn stop_msg_thread(slot: &Mutex<Option<Win32MsgThread>>) {
+    if let Some(worker) = lock_unpoisoned(slot).take() {
+        let _ = unsafe { PostThreadMessageW(worker.thread_id, WM_QUIT, 0, 0) };
+        let _ = worker.handle.join();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_msg_thread<F>(
+    slot: &Mutex<Option<Win32MsgThread>>,
+    name: &str,
+    spawn_err: &str,
+    wait_err: &str,
+    run_loop: F,
+) -> Result<(), AppError>
+where
+    F: FnOnce(std::sync::mpsc::Sender<Result<u32, String>>) + Send + 'static,
+{
+    if lock_unpoisoned(slot).is_some() {
+        return Ok(());
+    }
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || run_loop(ready_tx))
+        .map_err(|e| AppError::Other(format!("{spawn_err}: {e}")))?;
+
+    let thread_id = ready_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .map_err(|e| AppError::Other(format!("{wait_err}: {e}")))?
+        .map_err(AppError::Other)?;
+
+    *lock_unpoisoned(slot) = Some(Win32MsgThread { thread_id, handle });
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
 fn allocate_reg_hotkey_id(next: &AtomicU32) -> Option<i32> {
-    next.fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| {
+    next.try_update(Ordering::AcqRel, Ordering::Acquire, |id| {
         (id <= 0xBFFF).then(|| id + 1)
     })
     .ok()
@@ -963,64 +980,34 @@ fn next_reg_hotkey_id() -> Option<i32> {
 }
 
 #[cfg(target_os = "windows")]
-fn shortcut_mods_to_reg_mods(mods: &ShortcutModifiers) -> u32 {
-    let mut m = MOD_NOREPEAT;
-    if mods.has_ctrl() {
-        m |= MOD_CONTROL;
+fn wake_reg_backend() {
+    if let Some(tid) = lock_unpoisoned(reg_backend_slot())
+        .as_ref()
+        .map(|b| b.thread_id)
+    {
+        unsafe { PostThreadMessageW(tid, WM_NULL, 0, 0) };
     }
-    if mods.has_alt() {
-        m |= MOD_ALT;
-    }
-    if mods.has_shift() {
-        m |= MOD_SHIFT;
-    }
-    if mods.has_super() {
-        m |= MOD_WIN;
-    }
-    m
 }
 
 #[cfg(target_os = "windows")]
 fn ensure_reg_hotkey_backend() -> Result<(), AppError> {
-    let backend_running = {
-        let guard = match reg_backend_slot().lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        guard.is_some()
-    };
-    if backend_running {
-        return Ok(());
-    }
-
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-
-    let handle = std::thread::Builder::new()
-        .name("register-hotkey-backend".into())
-        .spawn(move || {
+    spawn_msg_thread(
+        reg_backend_slot(),
+        "register-hotkey-backend",
+        "启动 RegisterHotKey 线程失败",
+        "等待 RegisterHotKey 就绪超时",
+        |ready_tx| {
             let thread_id = unsafe { GetCurrentThreadId() };
-
-            let mut peek_msg: MSG = unsafe { std::mem::zeroed() };
-            let _ = unsafe { PeekMessageW(&mut peek_msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
-
+            let mut msg: MSG = unsafe { std::mem::zeroed() };
+            unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
             if ready_tx.send(Ok(thread_id)).is_err() {
                 return;
             }
-
-            let mut registered: std::collections::HashMap<i32, Arc<UnifiedHookState>> =
-                std::collections::HashMap::new();
-
-            let mut message: MSG = unsafe { std::mem::zeroed() };
-            loop {
-                let result = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
-                if result <= 0 {
-                    break;
-                }
-
-                match message.message {
+            let mut registered = std::collections::HashMap::<i32, Arc<UnifiedHookState>>::new();
+            while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+                match msg.message {
                     WM_HOTKEY => {
-                        let id = message.wParam as i32;
-                        if let Some(state) = registered.get(&id) {
+                        if let Some(state) = registered.get(&(msg.wParam as i32)) {
                             send_dispatch(DispatchEvent::Press(
                                 state.clone(),
                                 format!("{} 按下（RegisterHotKey）", state.spec.label()),
@@ -1028,11 +1015,8 @@ fn ensure_reg_hotkey_backend() -> Result<(), AppError> {
                         }
                     }
                     WM_NULL => {
-                        let rx_guard = match reg_hotkey_cmd_channel().1.lock() {
-                            Ok(g) => g,
-                            Err(p) => p.into_inner(),
-                        };
-                        while let Ok(cmd) = rx_guard.try_recv() {
+                        let rx = lock_unpoisoned(&reg_hotkey_cmd_channel().1);
+                        while let Ok(cmd) = rx.try_recv() {
                             match cmd {
                                 RegHotkeyCmd::Register {
                                     id,
@@ -1041,56 +1025,41 @@ fn ensure_reg_hotkey_backend() -> Result<(), AppError> {
                                     state,
                                     result_tx,
                                 } => {
-                                    if !state.gate.registered.load(Ordering::Acquire) {
-                                        let _ = result_tx.send(Err("热键注册已失效".into()));
-                                        continue;
-                                    }
-                                    let ok = unsafe {
+                                    let res = if !state.gate.registered.load(Ordering::Acquire) {
+                                        Err("热键注册已失效".into())
+                                    } else if unsafe {
                                         RegisterHotKey(std::ptr::null_mut(), id, mods, vk)
-                                    };
-                                    if ok != 0 {
+                                    } != 0
+                                    {
                                         registered.insert(id, state);
-                                        let _ = result_tx.send(Ok(()));
+                                        Ok(())
                                     } else {
-                                        let err = std::io::Error::last_os_error();
-                                        let _ = result_tx
-                                            .send(Err(format!("RegisterHotKey 失败: {}", err)));
-                                    }
+                                        Err(format!(
+                                            "RegisterHotKey 失败: {}",
+                                            std::io::Error::last_os_error()
+                                        ))
+                                    };
+                                    let _ = result_tx.send(res);
                                 }
                                 RegHotkeyCmd::Unregister { id } => {
                                     if registered.remove(&id).is_some() {
-                                        unsafe {
-                                            UnregisterHotKey(std::ptr::null_mut(), id);
-                                        }
+                                        unsafe { UnregisterHotKey(std::ptr::null_mut(), id) };
                                     }
                                 }
                             }
                         }
                     }
                     _ => unsafe {
-                        TranslateMessage(&message);
-                        DispatchMessageW(&message);
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
                     },
                 }
             }
-
             for &id in registered.keys() {
                 unsafe { UnregisterHotKey(std::ptr::null_mut(), id) };
             }
-        })
-        .map_err(|e| AppError::Other(format!("启动 RegisterHotKey 线程失败: {}", e)))?;
-
-    let thread_id = ready_rx
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .map_err(|e| AppError::Other(format!("等待 RegisterHotKey 就绪超时: {}", e)))?
-        .map_err(AppError::Other)?;
-
-    let mut guard = match reg_backend_slot().lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    *guard = Some(RegisterHotkeyBackend { thread_id, handle });
-    Ok(())
+        },
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -1100,35 +1069,21 @@ fn register_via_reg_hotkey(
     state: Arc<UnifiedHookState>,
 ) -> Result<(), AppError> {
     ensure_reg_hotkey_backend()?;
-
     let id = state
         .reg_hotkey_id
         .ok_or_else(|| AppError::Other("RegisterHotKey ID 已用尽，使用低层键盘钩子".into()))?;
-    let win_mods = shortcut_mods_to_reg_mods(mods);
     let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
-
     reg_hotkey_cmd_channel()
         .0
         .send(RegHotkeyCmd::Register {
             id,
-            mods: win_mods,
+            mods: mods.to_win_mods(MOD_NOREPEAT),
             vk: main_vk as u32,
             state,
             result_tx,
         })
         .map_err(|_| AppError::Other("RegisterHotKey 命令通道已关闭".into()))?;
-
-    let tid = {
-        let guard = match reg_backend_slot().lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        guard.as_ref().map(|b| b.thread_id)
-    };
-    if let Some(tid) = tid {
-        unsafe { PostThreadMessageW(tid, WM_NULL, 0, 0) };
-    }
-
+    wake_reg_backend();
     result_rx
         .recv_timeout(std::time::Duration::from_secs(2))
         .map_err(|_| AppError::Other("RegisterHotKey 注册超时".into()))?
@@ -1137,13 +1092,11 @@ fn register_via_reg_hotkey(
 
 #[cfg(target_os = "windows")]
 fn unregister_via_reg_hotkey(kind: HotkeyKind) {
-    let bundle = get_unified_hook_states();
-    let state = match kind {
-        HotkeyKind::Dictation => bundle.dictation,
-        HotkeyKind::Translation => bundle.translation,
-        HotkeyKind::Assistant => bundle.assistant,
-    };
-    if let Some(id) = state.and_then(|state| state.reg_hotkey_id) {
+    if let Some(id) = get_unified_hook_states()
+        .slot(kind)
+        .as_ref()
+        .and_then(|s| s.reg_hotkey_id)
+    {
         unregister_reg_hotkey_id(id);
     }
 }
@@ -1153,155 +1106,55 @@ fn unregister_reg_hotkey_id(id: i32) {
     let _ = reg_hotkey_cmd_channel()
         .0
         .send(RegHotkeyCmd::Unregister { id });
-
-    let tid = {
-        let guard = match reg_backend_slot().lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        guard.as_ref().map(|b| b.thread_id)
-    };
-    if let Some(tid) = tid {
-        unsafe { PostThreadMessageW(tid, WM_NULL, 0, 0) };
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn stop_reg_hotkey_backend() {
-    let backend = {
-        let mut guard = match reg_backend_slot().lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        guard.take()
-    };
-
-    if let Some(backend) = backend {
-        let _ = unsafe { PostThreadMessageW(backend.thread_id, WM_QUIT, 0, 0) };
-        let _ = backend.handle.join();
-    }
-}
-
-#[cfg(target_os = "windows")]
-struct UnifiedHotkeyMonitor {
-    thread_id: u32,
-    handle: JoinHandle<()>,
-}
-
-#[cfg(target_os = "windows")]
-fn monitor_slot() -> &'static Mutex<Option<UnifiedHotkeyMonitor>> {
-    static SLOT: OnceLock<Mutex<Option<UnifiedHotkeyMonitor>>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(None))
+    wake_reg_backend();
 }
 
 #[cfg(target_os = "windows")]
 fn stop_unified_hotkey_monitor() {
-    let monitor = {
-        let mut guard = match monitor_slot().lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        guard.take()
-    };
-
-    if let Some(monitor) = monitor {
-        let _ = unsafe { PostThreadMessageW(monitor.thread_id, WM_QUIT, 0, 0) };
-        let _ = monitor.handle.join();
-    }
+    stop_msg_thread(monitor_slot());
 }
 
 #[cfg(not(target_os = "windows"))]
 fn stop_unified_hotkey_monitor() {}
 
 #[cfg(target_os = "windows")]
-type HookHandle = *mut std::ffi::c_void;
-
-#[cfg(target_os = "windows")]
-fn install_hook_on_thread() -> Result<HookHandle, String> {
-    let module = unsafe { GetModuleHandleW(std::ptr::null()) };
-    let hook = unsafe {
-        SetWindowsHookExW(
-            WH_KEYBOARD_LL,
-            Some(unified_low_level_keyboard_proc),
-            module,
-            0,
-        )
-    };
-    if hook.is_null() {
-        Err(format!(
-            "安装键盘钩子失败: {}",
-            std::io::Error::last_os_error()
-        ))
-    } else {
-        Ok(hook)
-    }
-}
-
-#[cfg(target_os = "windows")]
 fn ensure_unified_hotkey_monitor(_app_handle: tauri::AppHandle) -> Result<(), AppError> {
-    let monitor_running = {
-        let guard = match monitor_slot().lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        guard.is_some()
-    };
-    if monitor_running {
-        return Ok(());
-    }
-
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-
-    let handle = std::thread::Builder::new()
-        .name("unified-hotkey-monitor".to_string())
-        .spawn(move || {
+    spawn_msg_thread(
+        monitor_slot(),
+        "unified-hotkey-monitor",
+        "启动热键监听线程失败",
+        "等待热键监听就绪超时",
+        |ready_tx| {
             let thread_id = unsafe { GetCurrentThreadId() };
-
-            let hook = match install_hook_on_thread() {
-                Ok(h) => h,
-                Err(msg) => {
-                    let _ = ready_tx.send(Err(msg));
-                    return;
-                }
+            let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+            let hook = unsafe {
+                SetWindowsHookExW(
+                    WH_KEYBOARD_LL,
+                    Some(unified_low_level_keyboard_proc),
+                    module,
+                    0,
+                )
             };
-            let hook_handle: HookHandle = hook;
-
-            let mut peek_msg: MSG = unsafe { std::mem::zeroed() };
-            let _ = unsafe { PeekMessageW(&mut peek_msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
-
-            if ready_tx.send(Ok(thread_id)).is_err() {
-                unsafe { UnhookWindowsHookEx(hook_handle) };
+            if hook.is_null() {
+                let _ = ready_tx.send(Err(format!(
+                    "安装键盘钩子失败: {}",
+                    std::io::Error::last_os_error()
+                )));
                 return;
             }
-
-            let mut message: MSG = unsafe { std::mem::zeroed() };
-            loop {
-                let result = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
-                if result <= 0 {
-                    break;
-                }
-
-                unsafe {
-                    TranslateMessage(&message);
-                    DispatchMessageW(&message);
+            let mut msg: MSG = unsafe { std::mem::zeroed() };
+            unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
+            if ready_tx.send(Ok(thread_id)).is_ok() {
+                while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+                    unsafe {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
                 }
             }
-
-            unsafe { UnhookWindowsHookEx(hook_handle) };
-        })
-        .map_err(|e| AppError::Other(format!("启动热键监听线程失败: {}", e)))?;
-
-    let thread_id = ready_rx
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .map_err(|e| AppError::Other(format!("等待热键监听就绪超时: {}", e)))?
-        .map_err(AppError::Other)?;
-
-    let mut guard = match monitor_slot().lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    *guard = Some(UnifiedHotkeyMonitor { thread_id, handle });
-    Ok(())
+            unsafe { UnhookWindowsHookEx(hook) };
+        },
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -1311,11 +1164,10 @@ fn force_release_hotkey(state: &UnifiedHookState) {
     if let Some(id) = state.reg_hotkey_id {
         unregister_reg_hotkey_id(id);
     }
-    let label = state.spec.label();
     if let Some(session_id) = state.gate.start_owner.release() {
         handle_hotkey_stop(
             state.app_handle.clone(),
-            label.to_string(),
+            state.spec.label().to_string(),
             state.trigger,
             session_id,
         );
@@ -1353,15 +1205,12 @@ fn build_hook_state_with_backend(
         } => required_modifiers.len(),
         HotkeySpec::Standard { .. } => 0,
     };
-
     Arc::new(UnifiedHookState {
         app_handle,
         backend,
-        reg_hotkey_id: if backend == HotkeyBackend::RegisterHotKey {
-            next_reg_hotkey_id()
-        } else {
-            None
-        },
+        reg_hotkey_id: (backend == HotkeyBackend::RegisterHotKey)
+            .then(next_reg_hotkey_id)
+            .flatten(),
         spec,
         trigger,
         gate: Arc::new(HotkeyEventGate::default()),
@@ -1376,23 +1225,9 @@ fn build_hook_state_with_backend(
 
 #[cfg(target_os = "windows")]
 fn sync_hotkey_monitor_lifecycle(app_handle: tauri::AppHandle) -> Result<(), AppError> {
-    let (has_llkh, _has_any) = {
-        let guard = match unified_hook_state_slot().lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        let has_llkh = [
-            guard.dictation.as_ref(),
-            guard.translation.as_ref(),
-            guard.assistant.as_ref(),
-        ]
-        .iter()
-        .flatten()
+    let has_llkh = lock_unpoisoned(unified_hook_state_slot())
+        .states()
         .any(|s| s.backend == HotkeyBackend::LowLevelHook);
-        let has_any = !guard.is_empty();
-        (has_llkh, has_any)
-    };
-
     if has_llkh {
         ensure_unified_hotkey_monitor(app_handle)
     } else {
@@ -1426,23 +1261,14 @@ fn parse_main_key_to_vk(main_key: &str) -> Option<u16> {
         "ArrowRight" => Some(VK_RIGHT),
         "CapsLock" => Some(VK_CAPITAL),
         _ if main_key.len() == 1 => {
-            let byte = main_key.as_bytes()[0];
-            if byte.is_ascii_uppercase() || byte.is_ascii_digit() {
-                Some(byte as u16)
-            } else {
-                None
-            }
+            let b = main_key.as_bytes()[0];
+            (b.is_ascii_uppercase() || b.is_ascii_digit()).then_some(b as u16)
         }
-        _ if main_key.starts_with('F') => {
-            let suffix = main_key.strip_prefix('F')?;
-            let index = suffix.parse::<u16>().ok()?;
-            if (1..=24).contains(&index) {
-                Some(VK_F1 + index - 1)
-            } else {
-                None
-            }
-        }
-        _ => None,
+        _ => main_key
+            .strip_prefix('F')
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|i| (1..=24).contains(i))
+            .map(|i| VK_F1 + i - 1),
     }
 }
 
@@ -1456,7 +1282,6 @@ fn normalize_shortcut(raw: &str) -> Result<HotkeySpec, AppError> {
                 "快捷键格式无效：存在空白项，请重新设置".to_string(),
             ));
         }
-
         let modifier = match token.to_ascii_lowercase().as_str() {
             "ctrl" | "control" => Some(ModifierKey::Ctrl),
             "leftctrl" | "ctrlleft" | "leftcontrol" | "controlleft" => Some(ModifierKey::LeftCtrl),
@@ -1472,40 +1297,34 @@ fn normalize_shortcut(raw: &str) -> Result<HotkeySpec, AppError> {
             }
             _ => None,
         };
-
         if let Some(modifier) = modifier {
             modifiers.insert(modifier)?;
+        } else if main_key.is_some() {
+            return Err(AppError::Other(
+                "快捷键格式无效：只能包含一个主键（例如 Ctrl+Win+R）".to_string(),
+            ));
         } else {
-            if main_key.is_some() {
-                return Err(AppError::Other(
-                    "快捷键格式无效：只能包含一个主键（例如 Ctrl+Win+R）".to_string(),
-                ));
-            }
             main_key = Some(token.to_string());
         }
     }
 
-    let mut label_parts = Vec::with_capacity(5);
-    label_parts.extend(
-        modifiers
-            .ordered_keys()
-            .map(|modifier| modifier.label().to_string()),
-    );
+    let mut label_parts: Vec<String> = modifiers
+        .ordered_keys()
+        .map(|m| m.label().to_string())
+        .collect();
 
-    if let Some(ref mk) = main_key {
-        label_parts.push(mk.clone());
-
+    if let Some(mk) = main_key {
         #[cfg(target_os = "windows")]
-        let main_vk = parse_main_key_to_vk(mk)
+        let main_vk = parse_main_key_to_vk(&mk)
             .ok_or_else(|| AppError::Other(format!("无法识别的按键：{}", mk)))?;
         #[cfg(not(target_os = "windows"))]
         let main_vk = 0u16;
 
-        let label = label_parts.join("+");
         let consume_main_key = mk.eq_ignore_ascii_case("CapsLock");
         let force_low_level_hook = modifiers.has_side_specific() || consume_main_key;
+        label_parts.push(mk);
         Ok(HotkeySpec::Standard {
-            label,
+            label: label_parts.join("+"),
             modifiers,
             main_vk,
             force_low_level_hook,
@@ -1517,18 +1336,27 @@ fn normalize_shortcut(raw: &str) -> Result<HotkeySpec, AppError> {
                 "快捷键格式无效：请至少指定一个按键".to_string(),
             ));
         }
-
         #[cfg(target_os = "windows")]
         let required_modifiers = modifiers.ordered_keys().collect();
         #[cfg(not(target_os = "windows"))]
         let required_modifiers = Vec::new();
-
-        let label = label_parts.join("+");
         Ok(HotkeySpec::ModifierOnly {
-            label,
+            label: label_parts.join("+"),
             required_modifiers,
         })
     }
+}
+
+#[cfg(target_os = "windows")]
+fn fallback_to_low_level_hook(kind: HotkeyKind, state: &UnifiedHookState) {
+    force_release_hotkey(state);
+    let fallback = build_hook_state_with_backend(
+        state.app_handle.clone(),
+        state.spec.clone(),
+        state.trigger,
+        HotkeyBackend::LowLevelHook,
+    );
+    set_unified_hook_state(kind, Some(fallback));
 }
 
 #[cfg(target_os = "windows")]
@@ -1536,11 +1364,14 @@ fn restore_hotkey_registrations(
     app_handle: &tauri::AppHandle,
     previous: &[(HotkeyKind, Option<Arc<UnifiedHookState>>)],
 ) -> Result<(), AppError> {
-    for (kind, _) in previous {
-        if let Some(current) = set_unified_hook_state(*kind, None) {
-            force_release_hotkey(&current);
+    let clear_all = || {
+        for (kind, _) in previous {
+            if let Some(current) = set_unified_hook_state(*kind, None) {
+                force_release_hotkey(&current);
+            }
         }
-    }
+    };
+    clear_all();
     for (kind, state) in previous {
         if let Some(state) = state {
             let fresh =
@@ -1550,11 +1381,7 @@ fn restore_hotkey_registrations(
         }
     }
     if let Err(error) = sync_hotkey_monitor_lifecycle(app_handle.clone()) {
-        for (kind, _) in previous {
-            if let Some(current) = set_unified_hook_state(*kind, None) {
-                force_release_hotkey(&current);
-            }
-        }
+        clear_all();
         return Err(error);
     }
     Ok(())
@@ -1588,8 +1415,7 @@ fn register_on_chosen_backend(
             modifiers, main_vk, ..
         } = &hook_state.spec
         {
-            let (mods_copy, vk_copy) = (modifiers.clone(), *main_vk);
-            match register_via_reg_hotkey(&mods_copy, vk_copy, hook_state.clone()) {
+            match register_via_reg_hotkey(&modifiers.clone(), *main_vk, hook_state.clone()) {
                 Ok(()) => {
                     if let Err(error) = sync_hotkey_monitor_lifecycle(app_handle.clone()) {
                         return Err(rollback_hotkey_error(
@@ -1601,20 +1427,12 @@ fn register_on_chosen_backend(
                     return Ok("registerHotKey");
                 }
                 Err(reg_err) => {
-                    force_release_hotkey(&hook_state);
-
                     log::warn!(
                         "RegisterHotKey 注册 {} 失败，回退到低层键盘钩子: {}",
                         label,
                         reg_err
                     );
-                    let fallback_state = build_hook_state_with_backend(
-                        hook_state.app_handle.clone(),
-                        hook_state.spec.clone(),
-                        hook_state.trigger,
-                        HotkeyBackend::LowLevelHook,
-                    );
-                    set_unified_hook_state(kind, Some(fallback_state));
+                    fallback_to_low_level_hook(kind, &hook_state);
                 }
             }
         }
@@ -1622,47 +1440,32 @@ fn register_on_chosen_backend(
 
     if let Err(err) = sync_hotkey_monitor_lifecycle(app_handle.clone()) {
         let err = rollback_hotkey_error(app_handle, &[(kind, previous_state)], err);
-        let now_ms = now_unix_ms();
-        update_hotkey_diagnostic(app_handle, |diagnostic| {
-            diagnostic.shortcut = label.to_string();
-            diagnostic.registered = false;
-            diagnostic.backend = "none".to_string();
-            diagnostic.is_pressed = false;
-            diagnostic.last_error = Some(err.to_string());
-            diagnostic.warning = hotkey_warning_message(label);
-            diagnostic.last_event = Some("error".to_string());
-            diagnostic.last_event_at_ms = Some(now_ms);
-        });
+        record_registration_error(
+            app_handle,
+            label.to_string(),
+            &err,
+            hotkey_warning_message(label),
+        );
         return Err(err);
     }
-
     Ok("lowLevelHook")
 }
 
 #[cfg(target_os = "windows")]
 fn try_register_hotkey_backend(kind: HotkeyKind, state: &Arc<UnifiedHookState>) {
-    if state.backend != HotkeyBackend::RegisterHotKey {
-        return;
-    }
-    if let HotkeySpec::Standard {
-        modifiers, main_vk, ..
-    } = &state.spec
-    {
-        let (mods_copy, vk_copy) = (modifiers.clone(), *main_vk);
-        if let Err(e) = register_via_reg_hotkey(&mods_copy, vk_copy, state.clone()) {
-            force_release_hotkey(state);
-            log::warn!(
-                "{} RegisterHotKey 失败，回退到 LLKH: {}",
-                state.spec.label(),
-                e
-            );
-            let fallback = build_hook_state_with_backend(
-                state.app_handle.clone(),
-                state.spec.clone(),
-                state.trigger,
-                HotkeyBackend::LowLevelHook,
-            );
-            set_unified_hook_state(kind, Some(fallback));
+    if state.backend == HotkeyBackend::RegisterHotKey {
+        if let HotkeySpec::Standard {
+            modifiers, main_vk, ..
+        } = &state.spec
+        {
+            if let Err(e) = register_via_reg_hotkey(&modifiers.clone(), *main_vk, state.clone()) {
+                log::warn!(
+                    "{} RegisterHotKey 失败，回退到 LLKH: {}",
+                    state.spec.label(),
+                    e
+                );
+                fallback_to_low_level_hook(kind, state);
+            }
         }
     }
 }
@@ -1676,17 +1479,7 @@ pub async fn register_custom_hotkey(
     let spec = match normalize_shortcut(&shortcut) {
         Ok(spec) => spec,
         Err(err) => {
-            let now_ms = now_unix_ms();
-            update_hotkey_diagnostic(&app_handle, |diagnostic| {
-                diagnostic.shortcut = shortcut.replace("Super", "Win");
-                diagnostic.registered = false;
-                diagnostic.backend = "none".to_string();
-                diagnostic.is_pressed = false;
-                diagnostic.last_error = Some(err.to_string());
-                diagnostic.warning = None;
-                diagnostic.last_event = Some("error".to_string());
-                diagnostic.last_event_at_ms = Some(now_ms);
-            });
+            record_registration_error(&app_handle, shortcut.replace("Super", "Win"), &err, None);
             return Err(err);
         }
     };
@@ -1695,51 +1488,38 @@ pub async fn register_custom_hotkey(
     ensure_hotkey_not_conflicting(&app_handle, HotkeyKind::Dictation, &label)?;
 
     #[cfg(target_os = "windows")]
-    {
+    let (system_conflict, backend_label) = {
         unregister_via_reg_hotkey(HotkeyKind::Dictation);
-    }
-
-    #[cfg(target_os = "windows")]
-    let system_conflict = probe_system_hotkey_conflict(&spec);
-    #[cfg(not(target_os = "windows"))]
-    let system_conflict: Option<String> = None;
-
-    if let Some(ref msg) = system_conflict {
-        log::warn!("系统快捷键冲突检测: {}", msg);
-    }
-
-    #[cfg(target_os = "windows")]
-    let hook_state = build_hook_state(
-        app_handle.clone(),
-        spec,
-        RecordingTrigger::DictationOriginal,
-    );
-
-    #[cfg(target_os = "windows")]
-    let chosen_backend = hook_state.backend;
-
-    #[cfg(target_os = "windows")]
-    let previous_state = set_unified_hook_state(HotkeyKind::Dictation, Some(hook_state.clone()));
-
-    #[cfg(target_os = "windows")]
-    if let Some(previous) = previous_state.as_ref() {
-        force_release_hotkey(previous);
-    }
-
-    #[cfg(target_os = "windows")]
-    let backend_label = register_on_chosen_backend(
-        &app_handle,
-        HotkeyKind::Dictation,
-        chosen_backend,
-        hook_state,
-        previous_state,
-        &label,
-    )?;
+        let conflict = probe_system_hotkey_conflict(&spec);
+        if let Some(ref msg) = conflict {
+            log::warn!("系统快捷键冲突检测: {}", msg);
+        }
+        let hook_state = build_hook_state(
+            app_handle.clone(),
+            spec,
+            RecordingTrigger::DictationOriginal,
+        );
+        let chosen_backend = hook_state.backend;
+        let previous_state =
+            set_unified_hook_state(HotkeyKind::Dictation, Some(hook_state.clone()));
+        if let Some(previous) = previous_state.as_ref() {
+            force_release_hotkey(previous);
+        }
+        let backend_label = register_on_chosen_backend(
+            &app_handle,
+            HotkeyKind::Dictation,
+            chosen_backend,
+            hook_state,
+            previous_state,
+            &label,
+        )?;
+        (conflict, backend_label)
+    };
 
     #[cfg(not(target_os = "windows"))]
-    let backend_label = {
+    let (system_conflict, backend_label) = {
         sync_hotkey_monitor_lifecycle(app_handle.clone())?;
-        "lowLevelHook"
+        (None::<String>, "lowLevelHook")
     };
 
     let now_ms = now_unix_ms();
@@ -1760,69 +1540,78 @@ pub async fn register_custom_hotkey(
     Ok(format!("快捷键 {} 已注册", label))
 }
 
+fn register_secondary_hotkey(
+    app_handle: tauri::AppHandle,
+    kind: HotkeyKind,
+    trigger: RecordingTrigger,
+    shortcut: Option<String>,
+) -> Result<String, AppError> {
+    let _configuration = hotkey_configuration_lock().lock();
+    let kind_name = kind.label();
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = trigger;
+        if shortcut.is_some() {
+            ensure_unified_hotkey_monitor(app_handle)?;
+        }
+        return Ok(format!("{kind_name}热键已更新"));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let next_state = match shortcut {
+            Some(shortcut) => {
+                let spec = normalize_shortcut(&shortcut)?;
+                ensure_hotkey_not_conflicting(&app_handle, kind, spec.label())?;
+                Some(build_hook_state(app_handle.clone(), spec, trigger))
+            }
+            None => None,
+        };
+        let previous_state = set_unified_hook_state(kind, next_state.clone());
+        if let Some(previous) = previous_state.as_ref() {
+            force_release_hotkey(previous);
+        }
+        if let Some(ref state) = next_state {
+            try_register_hotkey_backend(kind, state);
+        }
+        if let Err(err) = sync_hotkey_monitor_lifecycle(app_handle.clone()) {
+            return Err(rollback_hotkey_error(
+                &app_handle,
+                &[(kind, previous_state)],
+                err,
+            ));
+        }
+        let label = next_state
+            .as_ref()
+            .map_or("未设置", |state| state.spec.label());
+        log::info!("{}热键已更新: {}", kind_name, label);
+        Ok(format!("{kind_name}热键已更新: {label}"))
+    }
+}
+
+fn non_empty_trimmed(shortcut: String) -> Option<String> {
+    let trimmed = shortcut.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 #[tauri::command]
 pub async fn register_translation_hotkey(
     app_handle: tauri::AppHandle,
     shortcut: String,
 ) -> Result<String, AppError> {
-    register_translation_hotkey_inner(
-        app_handle,
-        Some(shortcut.trim().to_string()).filter(|value| !value.is_empty()),
-    )
+    register_translation_hotkey_inner(app_handle, non_empty_trimmed(shortcut))
 }
 
 pub(crate) fn register_translation_hotkey_inner(
     app_handle: tauri::AppHandle,
     shortcut: Option<String>,
 ) -> Result<String, AppError> {
-    let _configuration = hotkey_configuration_lock().lock();
-    #[cfg(not(target_os = "windows"))]
-    {
-        if shortcut.is_some() {
-            ensure_unified_hotkey_monitor(app_handle)?;
-        }
-        return Ok("翻译热键已更新".to_string());
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let next_state = if let Some(shortcut) = shortcut {
-            let spec = normalize_shortcut(&shortcut)?;
-            ensure_hotkey_not_conflicting(&app_handle, HotkeyKind::Translation, spec.label())?;
-            Some(build_hook_state(
-                app_handle.clone(),
-                spec,
-                RecordingTrigger::DictationTranslated,
-            ))
-        } else {
-            None
-        };
-
-        let previous_state = set_unified_hook_state(HotkeyKind::Translation, next_state.clone());
-
-        if let Some(previous) = previous_state.as_ref() {
-            force_release_hotkey(previous);
-        }
-
-        if let Some(ref state) = next_state {
-            try_register_hotkey_backend(HotkeyKind::Translation, state);
-        }
-
-        if let Err(err) = sync_hotkey_monitor_lifecycle(app_handle.clone()) {
-            return Err(rollback_hotkey_error(
-                &app_handle,
-                &[(HotkeyKind::Translation, previous_state)],
-                err,
-            ));
-        }
-
-        let label = next_state
-            .as_ref()
-            .map(|state| state.spec.label().to_string())
-            .unwrap_or_else(|| "未设置".to_string());
-        log::info!("翻译热键已更新: {}", label);
-        Ok(format!("翻译热键已更新: {}", label))
-    }
+    register_secondary_hotkey(
+        app_handle,
+        HotkeyKind::Translation,
+        RecordingTrigger::DictationTranslated,
+        shortcut,
+    )
 }
 
 #[tauri::command]
@@ -1830,64 +1619,19 @@ pub async fn register_assistant_hotkey(
     app_handle: tauri::AppHandle,
     shortcut: String,
 ) -> Result<String, AppError> {
-    register_assistant_hotkey_inner(
-        app_handle,
-        Some(shortcut.trim().to_string()).filter(|value| !value.is_empty()),
-    )
+    register_assistant_hotkey_inner(app_handle, non_empty_trimmed(shortcut))
 }
 
 pub(crate) fn register_assistant_hotkey_inner(
     app_handle: tauri::AppHandle,
     shortcut: Option<String>,
 ) -> Result<String, AppError> {
-    let _configuration = hotkey_configuration_lock().lock();
-    #[cfg(not(target_os = "windows"))]
-    {
-        if shortcut.is_some() {
-            ensure_unified_hotkey_monitor(app_handle)?;
-        }
-        return Ok("助手热键已更新".to_string());
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let next_state = if let Some(shortcut) = shortcut {
-            let spec = normalize_shortcut(&shortcut)?;
-            ensure_hotkey_not_conflicting(&app_handle, HotkeyKind::Assistant, spec.label())?;
-            Some(build_hook_state(
-                app_handle.clone(),
-                spec,
-                RecordingTrigger::Assistant,
-            ))
-        } else {
-            None
-        };
-
-        let previous_state = set_unified_hook_state(HotkeyKind::Assistant, next_state.clone());
-
-        if let Some(previous) = previous_state.as_ref() {
-            force_release_hotkey(previous);
-        }
-
-        if let Some(ref state) = next_state {
-            try_register_hotkey_backend(HotkeyKind::Assistant, state);
-        }
-
-        if let Err(err) = sync_hotkey_monitor_lifecycle(app_handle.clone()) {
-            return Err(rollback_hotkey_error(
-                &app_handle,
-                &[(HotkeyKind::Assistant, previous_state)],
-                err,
-            ));
-        }
-
-        let label = next_state
-            .as_ref()
-            .map(|state| state.spec.label().to_string())
-            .unwrap_or_else(|| "未设置".to_string());
-        log::info!("助手热键已更新: {}", label);
-        Ok(format!("助手热键已更新: {}", label))
-    }
+    register_secondary_hotkey(
+        app_handle,
+        HotkeyKind::Assistant,
+        RecordingTrigger::Assistant,
+        shortcut,
+    )
 }
 
 #[tauri::command]
@@ -1895,23 +1639,16 @@ pub async fn unregister_all_hotkeys(app_handle: tauri::AppHandle) -> Result<Stri
     let _configuration = hotkey_configuration_lock().lock();
     #[cfg(target_os = "windows")]
     {
-        unregister_via_reg_hotkey(HotkeyKind::Dictation);
-        unregister_via_reg_hotkey(HotkeyKind::Translation);
-        unregister_via_reg_hotkey(HotkeyKind::Assistant);
-
-        if let Some(previous) = set_unified_hook_state(HotkeyKind::Dictation, None) {
-            force_release_hotkey(&previous);
-        }
-        if let Some(previous) = set_unified_hook_state(HotkeyKind::Translation, None) {
-            force_release_hotkey(&previous);
-        }
-        if let Some(previous) = set_unified_hook_state(HotkeyKind::Assistant, None) {
-            force_release_hotkey(&previous);
+        for kind in HotkeyKind::ALL {
+            unregister_via_reg_hotkey(kind);
+            if let Some(previous) = set_unified_hook_state(kind, None) {
+                force_release_hotkey(&previous);
+            }
         }
     }
     stop_unified_hotkey_monitor();
     #[cfg(target_os = "windows")]
-    stop_reg_hotkey_backend();
+    stop_msg_thread(reg_backend_slot());
 
     let now_ms = now_unix_ms();
     update_hotkey_diagnostic(&app_handle, |diagnostic| {
@@ -1938,8 +1675,8 @@ pub async fn set_recording_mode(
     }
 
     if !toggle {
-        let state = _app_handle.state::<AppState>();
-        let active_session = state
+        let active_session = _app_handle
+            .state::<AppState>()
             .recording
             .recording
             .lock()
@@ -1958,33 +1695,25 @@ pub async fn set_recording_mode(
     #[cfg(target_os = "windows")]
     {
         let bundle = get_unified_hook_states();
-        for (kind, state) in [
-            (HotkeyKind::Dictation, bundle.dictation.as_ref()),
-            (HotkeyKind::Translation, bundle.translation.as_ref()),
-            (HotkeyKind::Assistant, bundle.assistant.as_ref()),
-        ] {
-            if let Some(old_state) = state {
-                let new_backend = classify_backend(&old_state.spec);
-                let label = old_state.spec.label().to_string();
-                log::info!(
-                    "模式切换：{} 从 {:?} 迁移到 {:?}",
-                    label,
-                    old_state.backend,
-                    new_backend
-                );
-
-                force_release_hotkey(old_state);
-
-                let new_state = build_hook_state(
-                    old_state.app_handle.clone(),
-                    old_state.spec.clone(),
-                    old_state.trigger,
-                );
-
-                set_unified_hook_state(kind, Some(new_state.clone()));
-
-                try_register_hotkey_backend(kind, &new_state);
-            }
+        for (kind, old_state) in bundle
+            .entries()
+            .into_iter()
+            .filter_map(|(k, s)| s.map(|s| (k, s)))
+        {
+            log::info!(
+                "模式切换：{} 从 {:?} 迁移到 {:?}",
+                old_state.spec.label(),
+                old_state.backend,
+                classify_backend(&old_state.spec)
+            );
+            force_release_hotkey(old_state);
+            let new_state = build_hook_state(
+                old_state.app_handle.clone(),
+                old_state.spec.clone(),
+                old_state.trigger,
+            );
+            set_unified_hook_state(kind, Some(new_state.clone()));
+            try_register_hotkey_backend(kind, &new_state);
         }
         if let Err(error) = sync_hotkey_monitor_lifecycle(_app_handle.clone()) {
             toggle_mode_flag().store(previous_mode, Ordering::Release);

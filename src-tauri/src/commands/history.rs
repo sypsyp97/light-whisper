@@ -36,58 +36,58 @@ pub async fn delete_transcription_history(
     Ok(removed)
 }
 
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis().min(u64::MAX as u128) as u64
+}
+
 fn export_markdown(records: &[history_service::HistoryRecord]) -> String {
-    let mut output = String::from("# 轻语 Whisper 转写历史\n\n");
-    for record in records {
-        let timestamp = chrono::DateTime::from_timestamp_millis(record.created_at)
-            .map(|value| {
-                value
-                    .with_timezone(&chrono::Local)
+    use std::fmt::Write;
+    let mut out = String::from("# 轻语 Whisper 转写历史\n\n");
+    for r in records {
+        let ts = chrono::DateTime::from_timestamp_millis(r.created_at)
+            .map(|v| {
+                v.with_timezone(&chrono::Local)
                     .format("%Y-%m-%d %H:%M:%S")
                     .to_string()
             })
-            .unwrap_or_else(|| record.created_at.to_string());
-        output.push_str(&format!("## {} · {}\n\n", timestamp, record.mode));
-        if let Some(process) = record.app_process.as_deref() {
-            output.push_str(&format!("- 应用：{}\n", process));
+            .unwrap_or_else(|| r.created_at.to_string());
+        let _ = writeln!(out, "## {ts} · {}\n", r.mode);
+        if let Some(p) = r.app_process.as_deref() {
+            let _ = writeln!(out, "- 应用：{p}");
         }
-        output.push_str(&format!("- 状态：{}\n", record.status));
-        output.push_str(&format!("- 引擎：{}\n", record.engine));
-        if let (Some(provider), Some(model)) = (record.provider.as_deref(), record.model.as_deref())
-        {
-            output.push_str(&format!("- 处理模型：{} / {}\n", provider, model));
+        let _ = writeln!(out, "- 状态：{}\n- 引擎：{}", r.status, r.engine);
+        if let (Some(p), Some(m)) = (r.provider.as_deref(), r.model.as_deref()) {
+            let _ = writeln!(out, "- 处理模型：{p} / {m}");
         }
-        if let Some(total_ms) = record.total_ms {
-            output.push_str(&format!("- 总耗时：{} ms\n", total_ms));
+        if let Some(ms) = r.total_ms {
+            let _ = writeln!(out, "- 总耗时：{ms} ms");
         }
-        output.push('\n');
-        let source_text = record
+        out.push('\n');
+        let src = r
             .source_text
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty());
-        if let Some(source_text) = source_text {
-            if !record.original_text.trim().is_empty() {
-                output.push_str("**原始 ASR**\n\n");
-                output.push_str(&record.original_text);
-                output.push_str("\n\n");
+            .filter(|s| !s.is_empty());
+        if let Some(src) = src {
+            if !r.original_text.trim().is_empty() {
+                let _ = write!(out, "**原始 ASR**\n\n{}\n\n", r.original_text);
             }
-            output.push_str("**编辑原文**\n\n");
-            output.push_str(source_text);
-            output.push_str("\n\n**编辑结果**\n\n");
-        } else if !record.original_text.trim().is_empty() && record.original_text != record.text {
-            output.push_str("**原始 ASR**\n\n");
-            output.push_str(&record.original_text);
-            output.push_str("\n\n**最终文本**\n\n");
+            let _ = write!(out, "**编辑原文**\n\n{src}\n\n**编辑结果**\n\n");
+        } else if !r.original_text.trim().is_empty() && r.original_text != r.text {
+            let _ = write!(
+                out,
+                "**原始 ASR**\n\n{}\n\n**最终文本**\n\n",
+                r.original_text
+            );
         }
-        if record.text.trim().is_empty() {
-            output.push_str(record.error.as_deref().unwrap_or("无文本结果"));
+        out.push_str(if r.text.trim().is_empty() {
+            r.error.as_deref().unwrap_or("无文本结果")
         } else {
-            output.push_str(&record.text);
-        }
-        output.push_str("\n\n---\n\n");
+            &r.text
+        });
+        out.push_str("\n\n---\n\n");
     }
-    output
+    out
 }
 
 #[tauri::command]
@@ -96,32 +96,28 @@ pub async fn export_transcription_history(
     format: String,
 ) -> Result<Option<String>, String> {
     let records = history_service::all_records().await?;
-    let normalized_format = format.trim().to_ascii_lowercase();
-    let (extension, filter_label, data) = match normalized_format.as_str() {
+    let (ext, label, data) = match format.trim().to_ascii_lowercase().as_str() {
         "markdown" | "md" => ("md", "Markdown", export_markdown(&records).into_bytes()),
         "json" => (
             "json",
             "JSON",
-            serde_json::to_vec_pretty(&records)
-                .map_err(|error| format!("序列化历史失败: {error}"))?,
+            serde_json::to_vec_pretty(&records).map_err(|e| format!("序列化历史失败: {e}"))?,
         ),
         _ => return Err("历史导出格式仅支持 JSON 或 Markdown".into()),
     };
-    let file_name = format!("light-whisper-history.{extension}");
     let mut dialog = rfd::AsyncFileDialog::new()
         .set_parent(&window)
-        .add_filter(filter_label, &[extension])
-        .set_file_name(file_name);
-    if let Some(directory) = dirs::download_dir() {
-        dialog = dialog.set_directory(directory);
+        .add_filter(label, &[ext])
+        .set_file_name(format!("light-whisper-history.{ext}"));
+    if let Some(dir) = dirs::download_dir() {
+        dialog = dialog.set_directory(dir);
     }
-    let selected = dialog.save_file().await;
-    let Some(path) = selected else {
+    let Some(path) = dialog.save_file().await else {
         return Ok(None);
     };
     tokio::fs::write(path.path(), data)
         .await
-        .map_err(|error| format!("写入历史导出文件失败: {error}"))?;
+        .map_err(|e| format!("写入历史导出文件失败: {e}"))?;
     Ok(Some(paths::strip_win_prefix(path.path())))
 }
 
@@ -131,13 +127,12 @@ async fn transcribe_saved_audio(
     audio_file: &str,
 ) -> Result<funasr_service::TranscriptionResult, String> {
     let audio = history_service::read_audio(audio_file).await?;
-    let engine = paths::read_engine_config();
-    let result = match engine.as_str() {
+    let result = match paths::read_engine_config().as_str() {
         "alibaba-asr" => alibaba_asr_service::transcribe(state, audio).await,
         "glm-asr" => glm_asr_service::transcribe(state, audio).await,
         _ => funasr_service::transcribe(state, audio, app_handle).await,
     }
-    .map_err(|error| format!("重新识别失败: {error}"))?;
+    .map_err(|e| format!("重新识别失败: {e}"))?;
     if result.success {
         Ok(result)
     } else {
@@ -161,43 +156,44 @@ async fn reprocess_stored_history(
 ) -> Result<history_service::HistoryRecord, String> {
     ensure_reprocessable_workflow(&stored.record.workflow)?;
     let started = Instant::now();
-    let mut asr_ms = None;
-    let mut language = stored.record.language.clone();
+    let (mut asr_ms, mut language) = (None, stored.record.language.clone());
     let original_text = if kind == "asr" {
         let audio_file = stored
             .audio_file
             .as_deref()
             .ok_or_else(|| "这条记录没有保存音频，无法重新识别".to_string())?;
         let asr_started = Instant::now();
-        let result = transcribe_saved_audio(app_handle, state, audio_file).await?;
-        asr_ms = Some(asr_started.elapsed().as_millis().min(u64::MAX as u128) as u64);
-        language = result.language;
-        result.text.trim().to_string()
-    } else if !stored.record.original_text.trim().is_empty() {
-        stored.record.original_text.trim().to_string()
+        let res = transcribe_saved_audio(app_handle, state, audio_file).await?;
+        asr_ms = Some(elapsed_ms(asr_started));
+        language = res.language;
+        res.text.trim().to_string()
     } else {
-        stored.record.text.trim().to_string()
+        let src = if !stored.record.original_text.trim().is_empty() {
+            &stored.record.original_text
+        } else {
+            &stored.record.text
+        };
+        src.trim().to_string()
     };
     if original_text.is_empty() {
         return Err("这条记录没有可重新处理的文本".into());
     }
-
     let process_name = stored.record.app_process.as_deref().unwrap_or_default();
     let window_title = stored
         .record
         .app_window_title
         .as_deref()
         .unwrap_or_default();
-    let (resolved, format_numbers) = state.with_profile(|profile| {
+    let (resolved, format_numbers, retention_days) = state.with_profile(|p| {
         (
-            profile.resolve_app_profile(process_name, window_title),
-            profile.local_number_formatting,
+            p.resolve_app_profile(process_name, window_title),
+            p.local_number_formatting,
+            p.history_settings.retention_days,
         )
     });
     let prepared =
         crate::services::prepare_local_dictation(app_handle, state, &original_text, format_numbers)
             .await;
-    let app_context = foreground::prompt_context_from_parts(process_name, window_title);
     let polish_started = Instant::now();
     let polish_outcome = ai_polish_service::polish_text_with_overrides_detailed(
         state,
@@ -215,7 +211,7 @@ async fn reprocess_stored_history(
             screen_context_enabled: Some(false),
             screen_context_explicit: false,
             screen_context_foreground: None,
-            app_context,
+            app_context: foreground::prompt_context_from_parts(process_name, window_title),
             emit_status: false,
             learn_from_result: false,
             allow_jev_gate: false,
@@ -223,13 +219,7 @@ async fn reprocess_stored_history(
         },
     )
     .await
-    .map_err(|error| format!("重新润色失败: {error}"))?;
-    let polish_ms = polish_outcome
-        .executed
-        .then_some(polish_started.elapsed().as_millis().min(u64::MAX as u128) as u64);
-    let total_ms = Some(started.elapsed().as_millis().min(u64::MAX as u128) as u64);
-
-    let retention_days = state.with_profile(|profile| profile.history_settings.retention_days);
+    .map_err(|e| format!("重新润色失败: {e}"))?;
     let new_id = history_service::insert(
         history_service::HistoryDraft {
             session_id: stored.record.session_id,
@@ -253,19 +243,18 @@ async fn reprocess_stored_history(
             app_rule_name: resolved.rule_name,
             audio_file: stored.audio_file,
             asr_ms,
-            polish_ms,
-            total_ms,
+            polish_ms: polish_outcome.executed.then(|| elapsed_ms(polish_started)),
+            total_ms: Some(elapsed_ms(started)),
             error: None,
             reprocessed_from_id: Some(stored.record.id),
         },
         retention_days,
     )
     .await?;
-    let record = history_service::get(new_id)
+    history_service::get(new_id)
         .await?
-        .map(|stored| stored.record)
-        .ok_or_else(|| "重新处理完成，但无法读取新历史记录".to_string())?;
-    Ok(record)
+        .map(|s| s.record)
+        .ok_or_else(|| "重新处理完成，但无法读取新历史记录".to_string())
 }
 
 #[tauri::command]
@@ -279,19 +268,16 @@ pub async fn reprocess_transcription_history(
     if kind != "polish" && kind != "asr" {
         return Err("重新处理方式仅支持 polish 或 asr".into());
     }
-
     let stored = history_service::get_for_reprocess(id)
         .await?
         .ok_or_else(|| "找不到要重新处理的历史记录".to_string())?;
     let leased_audio = stored.audio_file.clone();
     let result = reprocess_stored_history(&app_handle, state.inner(), stored, &kind).await;
-
     if let Some(audio_file) = leased_audio {
-        if let Err(error) = history_service::release_audio_lease(audio_file).await {
-            log::warn!("释放历史重处理音频租约失败: {error}");
+        if let Err(e) = history_service::release_audio_lease(audio_file).await {
+            log::warn!("释放历史重处理音频租约失败: {e}");
         }
     }
-
     if let Ok(record) = result.as_ref() {
         emit_history_updated(&app_handle, Some(record.id));
     }

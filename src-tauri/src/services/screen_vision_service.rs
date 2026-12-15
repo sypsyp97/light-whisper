@@ -1,5 +1,7 @@
 use crate::services::llm_client::{LlmImageInput, LlmRequestOptions, LlmUserInput};
-use crate::services::{codex_oauth_service, llm_client, llm_provider};
+use crate::services::{
+    codex_oauth_service, grok_build_oauth_service, llm_client, llm_provider, screen_capture_service,
+};
 use crate::state::user_profile::LlmProviderConfig;
 use crate::state::AppState;
 
@@ -19,6 +21,141 @@ fn request_options(config: &LlmProviderConfig) -> LlmRequestOptions<'static> {
 
 pub fn is_enabled(state: &AppState) -> bool {
     state.with_profile(|profile| profile.llm_provider.has_valid_screen_vision_model())
+}
+
+pub async fn resolve_cached_or_probed_image_support(
+    state: &AppState,
+    endpoint: &llm_provider::LlmEndpoint,
+    api_key: &str,
+    should_probe: bool,
+) -> (String, Option<bool>) {
+    let cache_key = llm_provider::image_support_cache_key(endpoint);
+    let cached = state.assistant_image_support(&cache_key);
+    let probed = if should_probe && cached.is_none() {
+        let support = llm_provider::probe_image_support_from_provider_metadata(
+            &state.http_client,
+            endpoint,
+            api_key,
+        )
+        .await;
+        if let Some(supported) = support {
+            state.set_assistant_image_support(cache_key.clone(), supported);
+            log::info!(
+                "根据模型元数据识别图片输入支持: provider={}, model={}, supported={supported}",
+                endpoint.provider,
+                endpoint.model
+            );
+        }
+        support
+    } else {
+        None
+    };
+    (cache_key, cached.or(probed))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_screen_context<Fut>(
+    state: &AppState,
+    app_handle: &tauri::AppHandle,
+    endpoint: &llm_provider::LlmEndpoint,
+    api_key: &str,
+    needs_capture: bool,
+    reusable_description: Option<String>,
+    foreground_matches: impl Fn() -> bool,
+    capture: impl FnOnce() -> Fut,
+    capture_warning: &str,
+    vision_warning: &str,
+    warning_session_id: Option<u64>,
+) -> (Vec<LlmImageInput>, Option<String>, String)
+where
+    Fut: std::future::Future<Output = Result<Vec<screen_capture_service::CapturedScreen>, String>>,
+{
+    let (cache_key, raw_support) =
+        resolve_cached_or_probed_image_support(state, endpoint, api_key, needs_capture).await;
+    let effective_support =
+        grok_build_oauth_service::resolve_image_support_for_request(api_key, raw_support);
+    let vision_enabled = is_enabled(state);
+
+    let mut images = if needs_capture
+        && (effective_support != Some(false) || vision_enabled)
+        && foreground_matches()
+    {
+        match capture().await {
+            Ok(captured) if foreground_matches() => {
+                if !captured.is_empty() {
+                    log::info!("已附带屏幕截图上下文: {} 张", captured.len());
+                }
+                captured
+                    .into_iter()
+                    .map(|img| LlmImageInput {
+                        mime_type: img.mime_type,
+                        data_base64: img.data_base64,
+                    })
+                    .collect()
+            }
+            Ok(_) => {
+                log::warn!("截图后前台窗口已变化，丢弃截图并继续纯文本请求");
+                Vec::new()
+            }
+            Err(err) => {
+                log::warn!("截取屏幕上下文失败，继续纯文本请求: {err}");
+                llm_client::emit_api_warning(app_handle, capture_warning, warning_session_id);
+                Vec::new()
+            }
+        }
+    } else {
+        if needs_capture && effective_support == Some(false) && !vision_enabled {
+            log::info!(
+                "当前模型不支持图片输入且视觉代理已关闭，跳过屏幕截图上下文: provider={}, model={}",
+                endpoint.provider,
+                endpoint.model
+            );
+        } else if needs_capture && !foreground_matches() {
+            log::warn!("截图已跳过：前台窗口已变化");
+        }
+        Vec::new()
+    };
+
+    let description = if let Some(desc) = reusable_description {
+        log::info!("复用前置视觉描述: {}字符", desc.chars().count());
+        Some(desc)
+    } else if effective_support == Some(false) && !images.is_empty() {
+        let res = describe_images(state, app_handle, &images).await;
+        images.clear();
+        match res {
+            Ok(desc) => Some(desc),
+            Err(err) => {
+                log::warn!("视觉代理读取失败，继续无屏幕上下文请求: {err}");
+                llm_client::emit_api_warning(app_handle, vision_warning, warning_session_id);
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    (images, description, cache_key)
+}
+
+pub async fn fallback_text_after_image_rejection(
+    state: &AppState,
+    app_handle: &tauri::AppHandle,
+    images: &[LlmImageInput],
+    base_text: &str,
+    vision_warning: &str,
+    warning_session_id: Option<u64>,
+) -> String {
+    match describe_images(state, app_handle, images).await {
+        Ok(description) => {
+            log::info!("已通过视觉代理保留屏幕上下文");
+            with_screen_description(base_text, &description)
+        }
+        Err(vision_err) => {
+            log::warn!("视觉代理不可用，继续无屏幕上下文请求: {vision_err}");
+            llm_client::emit_api_warning(app_handle, vision_warning, warning_session_id);
+            without_screen_context(base_text)
+        }
+    }
 }
 
 pub async fn describe_images(
@@ -47,22 +184,9 @@ pub async fn describe_images(
         return Err(format!("视觉模型供应商 {} 未配置认证", endpoint.provider));
     }
 
-    let cache_key = llm_provider::image_support_cache_key(&endpoint);
-    let cached_support = state.assistant_image_support(&cache_key);
-    let probed_support = if cached_support.is_none() {
-        llm_provider::probe_image_support_from_provider_metadata(
-            &state.http_client,
-            &endpoint,
-            &api_key,
-        )
-        .await
-    } else {
-        None
-    };
-    if let Some(supported) = probed_support {
-        state.set_assistant_image_support(cache_key.clone(), supported);
-    }
-    if cached_support.or(probed_support) == Some(false) {
+    let (cache_key, support) =
+        resolve_cached_or_probed_image_support(state, &endpoint, &api_key, true).await;
+    if support == Some(false) {
         return Err(format!(
             "所选视觉模型不支持图片输入: provider={}, model={}",
             endpoint.provider, endpoint.model
@@ -73,13 +197,12 @@ pub async fn describe_images(
         text: VISION_USER_PROMPT.to_string(),
         images: images.to_vec(),
     };
-    let reasoning_mode = config.polish_reasoning_mode();
     let options = LlmRequestOptions {
         auth_context: Some((app_handle, state)),
         ..request_options(&config)
     };
     let body = llm_client::build_llm_body(&endpoint, VISION_SYSTEM_PROMPT, &input, options);
-    let result = llm_client::send_llm_request(
+    match llm_client::send_llm_request(
         &state.http_client,
         &endpoint,
         &api_key,
@@ -88,24 +211,18 @@ pub async fn describe_images(
         None,
         options,
     )
-    .await;
-
-    match result {
+    .await
+    {
         Ok(content) => {
             state.set_assistant_image_support(cache_key, true);
-            let description = content
-                .trim()
-                .chars()
-                .take(MAX_DESCRIPTION_CHARS)
-                .collect::<String>();
+            let description: String = content.trim().chars().take(MAX_DESCRIPTION_CHARS).collect();
             if description.is_empty() {
                 Err("视觉模型返回了空描述".to_string())
             } else {
                 log::info!(
-                    "屏幕视觉代理读取完成: provider={}, model={}, reasoning={:?}, 图片={}张, 描述={}字符",
+                    "屏幕视觉代理读取完成: provider={}, model={}, 图片={}张, 描述={}字符",
                     endpoint.provider,
                     endpoint.model,
-                    reasoning_mode,
                     images.len(),
                     description.chars().count()
                 );
@@ -123,20 +240,18 @@ pub async fn describe_images(
 
 pub fn without_screen_context(text: &str) -> String {
     text.split("\n\n")
-        .filter(|section| {
-            let trimmed = section.trim_start();
-            !trimmed.starts_with("<screen_context>")
-                && !trimmed.starts_with("<screen_context_description>")
+        .filter(|s| {
+            let t = s.trim_start();
+            !t.starts_with("<screen_context>") && !t.starts_with("<screen_context_description>")
         })
         .collect::<Vec<_>>()
         .join("\n\n")
 }
 
 pub fn with_screen_description(text: &str, description: &str) -> String {
-    let base = without_screen_context(text);
     format!(
         "{}\n\n{}",
-        base,
+        without_screen_context(text),
         crate::utils::foreground::wrap_xml_cdata("screen_context_description", description)
     )
 }

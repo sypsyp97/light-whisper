@@ -4,16 +4,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { getModelsDir, pickFolder, setModelsDir } from "@/api/tauri";
 
-interface ModelMigrationStatusPayload {
-  status: string;
-  message?: string;
-}
-
-interface UseModelDirectorySettingsOptions {
-  retryModel: () => void;
-}
-
-export function useModelDirectorySettings({ retryModel }: UseModelDirectorySettingsOptions) {
+export function useModelDirectorySettings({ retryModel }: { retryModel: () => void }) {
   const { t } = useTranslation();
   const [modelsDir, setModelsDirState] = useState("");
   const [modelsDirCustom, setModelsDirCustom] = useState(false);
@@ -26,52 +17,35 @@ export function useModelDirectorySettings({ retryModel }: UseModelDirectorySetti
     setModelsDirCustom(info.is_custom);
   }, []);
 
-  useEffect(() => {
-    void refreshModelsDir().catch(() => {});
-  }, [refreshModelsDir]);
+  useEffect(() => { void refreshModelsDir().catch(() => {}); }, [refreshModelsDir]);
 
   useEffect(() => {
-    const unlisten = listen<ModelMigrationStatusPayload>(
-      "models-migrate-status",
-      (event) => {
-        const { status, message } = event.payload;
-        if (status === "migrating" && message) {
-          setModelsMigrateMsg(message);
-        } else if (status === "completed") {
-          setModelsMigrateMsg("");
-        }
-      },
-    );
+    const unlisten = listen<{ status: string; message?: string }>("models-migrate-status", ({ payload: { status, message } }) => {
+      if (status === "migrating" && message) setModelsMigrateMsg(message);
+      else if (status === "completed") setModelsMigrateMsg("");
+    });
     return () => { unlisten.then((dispose) => dispose()); };
   }, []);
+
+  const settle = useCallback(async (label: string, onSuccess?: () => void, error?: unknown, failKey?: string) => {
+    try { await refreshModelsDir(); } catch (e) { console.error(`Failed to refresh model directory after ${label}:`, e); }
+    if (onSuccess) onSuccess();
+    retryModel();
+    if (failKey) toast.error(error instanceof Error ? error.message : t(failKey));
+  }, [refreshModelsDir, retryModel, t]);
 
   const handleRestoreDefaultModelsDir = useCallback(async () => {
     try {
       setModelsDirMigrating(true);
       const result = await setModelsDir(null, false);
-      try {
-        await refreshModelsDir();
-      } catch (refreshError) {
-        console.error("Failed to refresh model directory after successful reset:", refreshError);
-      }
-      if (result.runtimeWarning) {
-        toast.info(result.runtimeWarning);
-      } else {
-        toast.success(t("toast.modelsDirResetDefault"));
-      }
-      retryModel();
+      await settle("successful reset", () => {
+        if (result.runtimeWarning) toast.info(result.runtimeWarning);
+        else toast.success(t("toast.modelsDirResetDefault"));
+      });
     } catch (error) {
-      try {
-        await refreshModelsDir();
-      } catch (refreshError) {
-        console.error("Failed to refresh model directory after reset error:", refreshError);
-      }
-      retryModel();
-      toast.error(error instanceof Error ? error.message : t("toast.modelsDirResetFailed"));
-    } finally {
-      setModelsDirMigrating(false);
-    }
-  }, [refreshModelsDir, retryModel, t]);
+      await settle("reset error", undefined, error, "toast.modelsDirResetFailed");
+    } finally { setModelsDirMigrating(false); }
+  }, [settle, t]);
 
   const handleChooseModelsDir = useCallback(async () => {
     try {
@@ -79,37 +53,17 @@ export function useModelDirectorySettings({ retryModel }: UseModelDirectorySetti
       if (!folder) return;
       setModelsDirMigrating(true);
       const result = await setModelsDir(folder, true);
-      try {
-        await refreshModelsDir();
-      } catch (refreshError) {
-        console.error("Failed to refresh model directory after successful migration:", refreshError);
-      }
-      if (result.runtimeWarning) {
-        toast.info(result.runtimeWarning);
-      } else {
-        toast.success(t("toast.modelsDirUpdated"));
-      }
-      retryModel();
+      await settle("successful migration", () => {
+        if (result.runtimeWarning) toast.info(result.runtimeWarning);
+        else toast.success(t("toast.modelsDirUpdated"));
+      });
     } catch (error) {
-      try {
-        await refreshModelsDir();
-      } catch (refreshError) {
-        console.error("Failed to refresh model directory after migration error:", refreshError);
-      }
-      retryModel();
-      toast.error(error instanceof Error ? error.message : t("toast.modelsDirChangeFailed"));
+      await settle("migration error", undefined, error, "toast.modelsDirChangeFailed");
     } finally {
       setModelsDirMigrating(false);
       setModelsMigrateMsg("");
     }
-  }, [refreshModelsDir, retryModel, t]);
+  }, [settle, t]);
 
-  return {
-    handleChooseModelsDir,
-    handleRestoreDefaultModelsDir,
-    modelsDir,
-    modelsDirCustom,
-    modelsDirMigrating,
-    modelsMigrateMsg,
-  };
+  return { handleChooseModelsDir, handleRestoreDefaultModelsDir, modelsDir, modelsDirCustom, modelsDirMigrating, modelsMigrateMsg };
 }

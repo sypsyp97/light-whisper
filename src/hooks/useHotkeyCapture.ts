@@ -2,26 +2,11 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { toast } from "sonner";
 import i18n from "@/i18n";
 import {
-  HOTKEY_MODIFIER_ORDER,
-  type HotkeyModifier,
-  formatHotkeyForDisplay,
-  keyboardEventToHotkey,
-  modifierFromKeyboardEvent,
+  HOTKEY_MODIFIER_ORDER, type HotkeyModifier, formatHotkeyForDisplay,
+  keyboardEventToHotkey, modifierFromKeyboardEvent,
 } from "@/lib/hotkey";
 
-interface HotkeyCaptureConfig {
-
-  save: (shortcut: string) => Promise<void>;
-
-  label: string;
-}
-
-
-
-
-
-
-
+interface HotkeyCaptureConfig { save: (shortcut: string) => Promise<void>; label: string; }
 
 export function useHotkeyCapture(config: HotkeyCaptureConfig) {
   const [capturing, setCapturing] = useState(false);
@@ -34,25 +19,20 @@ export function useHotkeyCapture(config: HotkeyCaptureConfig) {
 
   useEffect(() => {
     if (!capturing) return;
-
     const active = new Set<HotkeyModifier>();
     const peak = new Set<HotkeyModifier>();
     let mainKeyPressed = false;
     let applied = false;
-
     const reset = () => { active.clear(); peak.clear(); mainKeyPressed = false; };
 
     const apply = (shortcut: string) => {
       if (applied) return;
       applied = true;
       setSaving(true);
-      const display = formatHotkeyForDisplay(shortcut);
       const { save, label } = configRef.current;
       void save(shortcut)
-        .then(() => toast.success(i18n.t("toast.hotkeySet", { label, display })))
-        .catch((err) => {
-          toast.error(err instanceof Error ? err.message : i18n.t("toast.hotkeySetFailed", { label }));
-        })
+        .then(() => toast.success(i18n.t("toast.hotkeySet", { label, display: formatHotkeyForDisplay(shortcut) })))
+        .catch((err) => toast.error(err instanceof Error ? err.message : i18n.t("toast.hotkeySetFailed", { label })))
         .finally(() => { setSaving(false); setCapturing(false); reset(); });
     };
 
@@ -66,15 +46,9 @@ export function useHotkeyCapture(config: HotkeyCaptureConfig) {
         reset();
         return;
       }
-
       const mod = modifierFromKeyboardEvent(e);
       if (mod) {
-
-
-        if (
-          mod === "RightAlt" &&
-          (e.key === "AltGraph" || e.getModifierState("AltGraph"))
-        ) {
+        if (mod === "RightAlt" && (e.key === "AltGraph" || e.getModifierState("AltGraph"))) {
           active.delete("LeftCtrl");
           peak.delete("LeftCtrl");
         }
@@ -82,7 +56,6 @@ export function useHotkeyCapture(config: HotkeyCaptureConfig) {
         for (const m of active) peak.add(m);
         return;
       }
-
       mainKeyPressed = true;
       const shortcut = keyboardEventToHotkey(e, active);
       if (shortcut) apply(shortcut);
@@ -99,7 +72,6 @@ export function useHotkeyCapture(config: HotkeyCaptureConfig) {
     };
 
     const onVisibilityChange = () => { if (document.hidden) reset(); };
-
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("blur", reset);

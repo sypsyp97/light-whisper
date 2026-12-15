@@ -1,110 +1,30 @@
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
-import { useRecording, type PolishStage } from "@/hooks/useRecording";
-import { useModelStatus, type ModelStage } from "@/hooks/useModelStatus";
+import { useRecording } from "@/hooks/useRecording";
+import { useModelStatus } from "@/hooks/useModelStatus";
 import { useHotkey } from "@/hooks/useHotkey";
 import { setInputMethodCommand, setAiPolishConfig, setInputDevice, setSoundEnabled, setRecordingMode } from "@/api/tauri";
 import { readLocalStorage } from "@/lib/storage";
 import { INPUT_METHOD_KEY, INPUT_DEVICE_STORAGE_KEY, AI_POLISH_ENABLED_KEY, SOUND_ENABLED_KEY, RECORDING_MODE_KEY } from "@/lib/constants";
-import type {
-  EditGrabStatus,
-  HistoryItem,
-  HotkeyDiagnostic,
-  RecordingMode,
-  TranscriptionTiming,
-} from "@/types";
 
-interface RecordingContextValue {
-  polishAuditWarning: boolean;
-
-  isStarting: boolean;
-  isRecording: boolean;
-  isProcessing: boolean;
-  polishStage: PolishStage | null;
-  startRecording: () => Promise<void>;
-  stopRecording: () => Promise<void>;
-  cancelPolish: () => Promise<void>;
-  recordingError: string | null;
-  transcriptionResult: string | null;
-  setTranscriptionResult: (text: string) => void;
-  originalAsrText: string | null;
-  editBaselineText: string | null;
-  setEditBaselineText: (text: string | null) => void;
-  durationSec: number | null;
-  charCount: number | null;
-  detectedLanguage: string | null;
-  editGrabStatus: EditGrabStatus | null;
-  timing: TranscriptionTiming | null;
-  history: HistoryItem[];
-  recordingMode: RecordingMode;
-
-  stage: ModelStage;
-  isReady: boolean;
-  device: string | null;
-  gpuName: string | null;
-  downloadProgress: number;
-  downloadMessage: string | null;
-  isDownloading: boolean;
-  modelError: string | null;
-  downloadModels: () => void;
-  cancelDownload: () => void;
-  retryModel: () => void;
-
-  hotkeyDisplay: string;
-  hotkeyError: string | null;
-  setHotkey: (shortcut: string) => Promise<void>;
-  hotkeyDiagnostic: HotkeyDiagnostic | null;
-}
+type RecordingContextValue =
+  & Omit<ReturnType<typeof useRecording>, "error" | "resultMode">
+  & Omit<ReturnType<typeof useModelStatus>, "error" | "retry">
+  & Omit<ReturnType<typeof useHotkey>, "error" | "diagnostic">
+  & {
+    recordingError: ReturnType<typeof useRecording>["error"];
+    recordingMode: ReturnType<typeof useRecording>["resultMode"];
+    modelError: ReturnType<typeof useModelStatus>["error"];
+    retryModel: ReturnType<typeof useModelStatus>["retry"];
+    hotkeyError: ReturnType<typeof useHotkey>["error"];
+    hotkeyDiagnostic: ReturnType<typeof useHotkey>["diagnostic"];
+  };
 
 const RecordingContext = createContext<RecordingContextValue | null>(null);
 
 export function RecordingProvider({ children }: { children: ReactNode }) {
-  const {
-    polishAuditWarning,
-    isStarting,
-    isRecording,
-    isProcessing,
-    polishStage,
-    startRecording,
-    stopRecording,
-    cancelPolish,
-    error: recordingError,
-    transcriptionResult,
-    setTranscriptionResult,
-    originalAsrText,
-    editBaselineText,
-    setEditBaselineText,
-    durationSec,
-    charCount,
-    detectedLanguage,
-    editGrabStatus,
-    timing,
-    history,
-    resultMode,
-  } = useRecording();
-
-  const {
-    stage,
-    isReady,
-    device,
-    gpuName,
-    downloadProgress,
-    downloadMessage,
-    isDownloading,
-    error: modelError,
-    downloadModels,
-    cancelDownload,
-    retry: retryModel,
-  } = useModelStatus();
-
-  const {
-    hotkeyDisplay,
-    setHotkey,
-    error: hotkeyError,
-    diagnostic: hotkeyDiagnostic,
-  } = useHotkey();
-
-
-
+  const { error: recordingError, resultMode: recordingMode, ...rec } = useRecording();
+  const { error: modelError, retry: retryModel, ...model } = useModelStatus();
+  const { error: hotkeyError, diagnostic: hotkeyDiagnostic, ...hotkey } = useHotkey();
 
   useEffect(() => {
     const storedInputMethod = readLocalStorage(INPUT_METHOD_KEY);
@@ -113,105 +33,46 @@ export function RecordingProvider({ children }: { children: ReactNode }) {
     const storedRecordingMode = readLocalStorage(RECORDING_MODE_KEY);
     const aiPolishEnabled = readLocalStorage(AI_POLISH_ENABLED_KEY) === "true";
 
-    const tasks: Array<{ name: string; run: () => Promise<unknown> }> = [];
-    if (storedInputMethod === "clipboard") {
-      tasks.push({
-        name: "setInputMethodCommand",
-        run: () => setInputMethodCommand("clipboard"),
-      });
-    }
-    if (storedInputDevice != null) {
-      tasks.push({
-        name: "setInputDevice",
-        run: () => setInputDevice(storedInputDevice),
-      });
-    }
-    if (storedSoundEnabled === "false") {
-      tasks.push({
-        name: "setSoundEnabled",
-        run: () => setSoundEnabled(false),
-      });
-    }
-    if (storedRecordingMode === "toggle") {
-      tasks.push({
-        name: "setRecordingMode",
-        run: () => setRecordingMode(true),
-      });
-    }
-    if (aiPolishEnabled) {
-      tasks.push({
-        name: "setAiPolishConfig",
-        run: () => setAiPolishConfig(aiPolishEnabled),
-      });
-    }
+    const tasks: Array<[string, () => Promise<unknown>]> = [];
+    if (storedInputMethod === "clipboard") tasks.push(["setInputMethodCommand", () => setInputMethodCommand("clipboard")]);
+    if (storedInputDevice != null) tasks.push(["setInputDevice", () => setInputDevice(storedInputDevice)]);
+    if (storedSoundEnabled === "false") tasks.push(["setSoundEnabled", () => setSoundEnabled(false)]);
+    if (storedRecordingMode === "toggle") tasks.push(["setRecordingMode", () => setRecordingMode(true)]);
+    if (aiPolishEnabled) tasks.push(["setAiPolishConfig", () => setAiPolishConfig(aiPolishEnabled)]);
+    if (!tasks.length) return;
 
-    if (tasks.length === 0) return;
-
-    Promise.allSettled(tasks.map((t) => t.run())).then((results) => {
+    Promise.allSettled(tasks.map(([, run]) => run())).then((results) => {
       results.forEach((result, idx) => {
         if (result.status === "rejected") {
-          console.error(
-            `[RecordingProvider startup] ${tasks[idx].name} failed:`,
-            result.reason,
-          );
+          console.error(`[RecordingProvider startup] ${tasks[idx][0]} failed:`, result.reason);
         }
       });
     });
   }, []);
 
-  const contextValue: RecordingContextValue = useMemo(() => ({
-    polishAuditWarning,
-    isStarting,
-    isRecording,
-    isProcessing,
-    polishStage,
-    startRecording,
-    stopRecording,
-    cancelPolish,
-    recordingError,
-    transcriptionResult,
-    setTranscriptionResult,
-    originalAsrText,
-    editBaselineText,
-    setEditBaselineText,
-    durationSec,
-    charCount,
-    detectedLanguage,
-    editGrabStatus,
-    timing,
-    history,
-    recordingMode: resultMode,
-    stage,
-    isReady,
-    device,
-    gpuName,
-    downloadProgress,
-    downloadMessage,
-    isDownloading,
-    modelError,
-    downloadModels,
-    cancelDownload,
-    retryModel,
-    hotkeyDisplay,
-    hotkeyError,
-    setHotkey,
-    hotkeyDiagnostic,
+  const {
+    polishAuditWarning, isStarting, isRecording, isProcessing, polishStage, startRecording, stopRecording, cancelPolish,
+    transcriptionResult, setTranscriptionResult, originalAsrText, editBaselineText, setEditBaselineText,
+    durationSec, charCount, detectedLanguage, editGrabStatus, timing, history,
+  } = rec;
+  const { stage, isReady, device, gpuName, downloadProgress, downloadMessage, isDownloading, downloadModels, cancelDownload } = model;
+  const { hotkeyDisplay, setHotkey } = hotkey;
+
+  const contextValue = useMemo<RecordingContextValue>(() => ({
+    polishAuditWarning, isStarting, isRecording, isProcessing, polishStage, startRecording, stopRecording, cancelPolish,
+    recordingError, transcriptionResult, setTranscriptionResult, originalAsrText, editBaselineText, setEditBaselineText,
+    durationSec, charCount, detectedLanguage, editGrabStatus, timing, history, recordingMode,
+    stage, isReady, device, gpuName, downloadProgress, downloadMessage, isDownloading, modelError,
+    downloadModels, cancelDownload, retryModel, hotkeyDisplay, hotkeyError, setHotkey, hotkeyDiagnostic,
   }), [
-    polishAuditWarning,
-    isStarting, isRecording, isProcessing, polishStage, startRecording, stopRecording, cancelPolish, recordingError,
-    transcriptionResult, setTranscriptionResult, originalAsrText,
-    editBaselineText, setEditBaselineText,
-    durationSec, charCount, detectedLanguage, editGrabStatus, timing, history, resultMode,
-    stage, isReady, device, gpuName, downloadProgress, downloadMessage, isDownloading,
-    modelError, downloadModels, cancelDownload, retryModel,
-    hotkeyDisplay, hotkeyError, setHotkey, hotkeyDiagnostic,
+    polishAuditWarning, isStarting, isRecording, isProcessing, polishStage, startRecording, stopRecording, cancelPolish,
+    recordingError, transcriptionResult, setTranscriptionResult, originalAsrText, editBaselineText, setEditBaselineText,
+    durationSec, charCount, detectedLanguage, editGrabStatus, timing, history, recordingMode,
+    stage, isReady, device, gpuName, downloadProgress, downloadMessage, isDownloading, modelError,
+    downloadModels, cancelDownload, retryModel, hotkeyDisplay, hotkeyError, setHotkey, hotkeyDiagnostic,
   ]);
 
-  return (
-    <RecordingContext.Provider value={contextValue}>
-      {children}
-    </RecordingContext.Provider>
-  );
+  return <RecordingContext.Provider value={contextValue}>{children}</RecordingContext.Provider>;
 }
 
 export function useRecordingContext() {

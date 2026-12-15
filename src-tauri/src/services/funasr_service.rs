@@ -37,36 +37,23 @@ use protocol::{read_json_response, read_json_response_matching, ServerResponse};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranscriptionResult {
     pub text: String,
-
     pub duration: Option<f64>,
-
     pub success: bool,
-
     pub error: Option<String>,
-
     pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FunASRStatus {
     pub running: bool,
-
     pub ready: bool,
-
     pub model_loaded: bool,
-
     pub device: Option<String>,
-
     pub gpu_name: Option<String>,
-
     pub gpu_memory_total: Option<f64>,
-
     pub message: String,
-
     pub engine: Option<String>,
-
     pub models_present: Option<bool>,
-
     pub missing_models: Option<Vec<String>>,
     pub model_state: Option<ModelState>,
     pub corrupt_models: Option<Vec<String>>,
@@ -83,17 +70,11 @@ pub enum ModelState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelCheckResult {
     pub all_present: bool,
-
     pub asr_model: bool,
-
     pub vad_model: bool,
-
     pub punc_model: bool,
-
     pub engine: String,
-
     pub cache_path: String,
-
     pub missing_models: Vec<String>,
     pub model_state: ModelState,
     pub corrupt_models: Vec<String>,
@@ -218,6 +199,17 @@ fn now_unix_ms() -> u128 {
         .unwrap_or(0)
 }
 
+fn emit_funasr_status<R: tauri::Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+    status: &str,
+    message: &str,
+) {
+    let _ = app_handle.emit(
+        "funasr-status",
+        serde_json::json!({ "status": status, "message": message }),
+    );
+}
+
 fn status_with_defaults(
     running: bool,
     ready: bool,
@@ -238,22 +230,6 @@ fn status_with_defaults(
         model_state: None,
         corrupt_models: None,
     }
-}
-
-fn report_model_repo_file_state(
-    repo_id: &str,
-    required_file: Option<&str>,
-    description: &str,
-    missing_models: &mut Vec<String>,
-    corrupt_models: &mut Vec<String>,
-) -> ModelState {
-    let model_state = hf_repo_model_state(repo_id, required_file);
-    match model_state {
-        ModelState::Ready => log::info!("模型文件已就位: {} ({})", description, repo_id),
-        ModelState::Missing => missing_models.push(description.to_string()),
-        ModelState::Corrupt => corrupt_models.push(description.to_string()),
-    }
-    model_state
 }
 
 fn configure_server_environment(cmd: &mut Command, engine: &str, gpu_idle_seconds: u64) {
@@ -285,13 +261,10 @@ pub async fn start_server(app_handle: &tauri::AppHandle, state: &AppState) -> Re
         if paths::is_online_engine(&engine) {
             return Ok(());
         }
-
-        let process_guard = state.engine.funasr_process.lock().await;
-        if process_guard.is_some() {
+        if state.engine.funasr_process.lock().await.is_some() {
             log::warn!("FunASR 服务器已在运行中");
             return Ok(());
         }
-        drop(process_guard);
         if state.engine.funasr_starting_process.lock().is_some() {
             log::info!("FunASR 子进程正在初始化中，跳过重复启动");
             return Ok(());
@@ -302,7 +275,6 @@ pub async fn start_server(app_handle: &tauri::AppHandle, state: &AppState) -> Re
             log::info!("FunASR 服务器正在启动中，跳过重复启动");
             return Ok(());
         }
-
         let ticket = StartTicket {
             owner: start_owner,
             generation: state.engine.funasr_generation.load(Ordering::SeqCst),
@@ -313,16 +285,9 @@ pub async fn start_server(app_handle: &tauri::AppHandle, state: &AppState) -> Re
             owner: start_owner,
             child: None,
         };
-
         state.set_funasr_ready(false);
         state.set_inline_audio_transport(None);
-        let _ = app_handle.emit(
-            "funasr-status",
-            serde_json::json!({
-                "status": "loading",
-                "message": "正在查找引擎环境..."
-            }),
-        );
+        emit_funasr_status(app_handle, "loading", "正在查找引擎环境...");
         (ticket, starting_guard)
     };
 
@@ -335,7 +300,6 @@ pub async fn start_server(app_handle: &tauri::AppHandle, state: &AppState) -> Re
         }
     }
     let runtime = runtime_result?;
-
     if !start_ticket_is_current(state, &ticket) {
         log::warn!("引擎运行时已就绪但代数已变更，取消本次启动");
         return Err(AppError::Asr("启动已被取消".to_string()));
@@ -363,17 +327,13 @@ pub async fn start_server(app_handle: &tauri::AppHandle, state: &AppState) -> Re
         });
 
     #[cfg(target_os = "windows")]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    cmd.creation_flags(0x08000000);
 
     let (stdin, stdout, child_handle) = {
         let _lifecycle_guard = state.engine.funasr_lifecycle_op.lock().await;
         if !start_ticket_is_current(state, &ticket) {
             return Err(AppError::Asr("启动已被取消".to_string()));
         }
-
         let mut child = cmd
             .spawn()
             .map_err(|e| AppError::Asr(format!("启动 FunASR 进程失败: {}", e)))?;
@@ -392,15 +352,8 @@ pub async fn start_server(app_handle: &tauri::AppHandle, state: &AppState) -> Re
             child: child_handle.clone(),
         });
         starting_guard.register_child(child_handle.clone());
-
         log::info!("FunASR 子进程已启动，等待初始化...");
-        let _ = app_handle.emit(
-            "funasr-status",
-            serde_json::json!({
-                "status": "loading",
-                "message": "正在加载语音识别模型..."
-            }),
-        );
+        emit_funasr_status(app_handle, "loading", "正在加载语音识别模型...");
         (stdin, stdout, child_handle)
     };
 
@@ -414,19 +367,18 @@ pub async fn start_server(app_handle: &tauri::AppHandle, state: &AppState) -> Re
     {
         Ok(response) => response,
         Err(err) => {
-            return if start_ticket_is_current(state, &ticket) {
-                Err(err)
+            return Err(if start_ticket_is_current(state, &ticket) {
+                err
             } else {
-                Err(AppError::Asr("启动已被取消".to_string()))
-            };
+                AppError::Asr("启动已被取消".to_string())
+            });
         }
     };
 
-    let model_loaded = response.is_model_loaded();
     let initialized = response.initialized.unwrap_or(false)
         || response.success.unwrap_or(false)
         || response.status.as_deref() == Some("ready")
-        || model_loaded;
+        || response.is_model_loaded();
 
     let error_message = response
         .error
@@ -445,34 +397,42 @@ pub async fn start_server(app_handle: &tauri::AppHandle, state: &AppState) -> Re
             "model_state": "ready",
             "corrupt_models": [],
         });
-        let _lifecycle_guard = state.engine.funasr_lifecycle_op.lock().await;
-        if !start_ticket_is_current(state, &ticket) {
-            log::warn!("FunASR 初始化完成但启动票据已失效，丢弃旧进程");
-            return Err(AppError::Asr("启动已被取消".to_string()));
+        {
+            let _lifecycle_guard = state.engine.funasr_lifecycle_op.lock().await;
+            if !start_ticket_is_current(state, &ticket) {
+                log::warn!("FunASR 初始化完成但启动票据已失效，丢弃旧进程");
+                return Err(AppError::Asr("启动已被取消".to_string()));
+            }
+            let Some(child) = take_starting_child(state, &ticket, &child_handle) else {
+                return Err(AppError::Asr("启动已被取消".to_string()));
+            };
+            let mut process = FunasrProcess {
+                child,
+                stdin,
+                stdout: stdout_reader,
+            };
+            sync_audio_processing_at_start(&mut process, AUDIO_PROCESSING_BOOTSTRAP_ENABLED)
+                .await?;
+            if !start_ticket_is_current(state, &ticket) {
+                return Err(AppError::Asr("启动已被取消".to_string()));
+            }
+            let mut process_guard = state.engine.funasr_process.lock().await;
+            if process_guard.is_some() {
+                return Err(AppError::Asr("FunASR 服务器已由其他任务启动".to_string()));
+            }
+            *process_guard = Some(process);
+            starting_guard.release_child();
+            log::info!("FunASR 服务器初始化成功！");
+            state.set_funasr_ready(true);
+            let _ = app_handle.emit("funasr-status", ready_status);
         }
-
-        let Some(child) = take_starting_child(state, &ticket, &child_handle) else {
-            return Err(AppError::Asr("启动已被取消".to_string()));
-        };
-        let mut process = FunasrProcess {
-            child,
-            stdin,
-            stdout: stdout_reader,
-        };
-
-        sync_audio_processing_at_start(&mut process, AUDIO_PROCESSING_BOOTSTRAP_ENABLED).await?;
-        if !start_ticket_is_current(state, &ticket) {
-            return Err(AppError::Asr("启动已被取消".to_string()));
+        let gpu_idle_now = paths::read_gpu_idle_seconds();
+        if gpu_idle_now != gpu_idle_at_spawn {
+            if let Err(error) = push_gpu_idle_seconds(state, gpu_idle_now).await {
+                log::warn!("同步 GPU 空闲卸载设置失败: {error}");
+            }
         }
-        let mut process_guard = state.engine.funasr_process.lock().await;
-        if process_guard.is_some() {
-            return Err(AppError::Asr("FunASR 服务器已由其他任务启动".to_string()));
-        }
-        *process_guard = Some(process);
-        starting_guard.release_child();
-        log::info!("FunASR 服务器初始化成功！");
-        state.set_funasr_ready(true);
-        let _ = app_handle.emit("funasr-status", ready_status);
+        Ok(())
     } else {
         log::error!("FunASR 初始化失败: {}", error_message);
         let _lifecycle_guard = state.engine.funasr_lifecycle_op.lock().await;
@@ -486,25 +446,7 @@ pub async fn start_server(app_handle: &tauri::AppHandle, state: &AppState) -> Re
         let _ = child.start_kill();
         starting_guard.release_child();
         state.set_funasr_ready(false);
-        let _ = app_handle.emit(
-            "funasr-status",
-            serde_json::json!({
-                "status": "error",
-                "message": &error_message
-            }),
-        );
-    }
-
-    if initialized {
-        let gpu_idle_now = paths::read_gpu_idle_seconds();
-
-        if gpu_idle_now != gpu_idle_at_spawn {
-            if let Err(error) = push_gpu_idle_seconds(state, gpu_idle_now).await {
-                log::warn!("同步 GPU 空闲卸载设置失败: {error}");
-            }
-        }
-        Ok(())
-    } else {
+        emit_funasr_status(app_handle, "error", &error_message);
         Err(AppError::Asr(error_message))
     }
 }
@@ -803,13 +745,7 @@ impl<R: tauri::Runtime> Drop for CommandProcessGuard<'_, R> {
         self.state.set_funasr_ready(false);
         self.state.set_inline_audio_transport(None);
         if let Some(handle) = self.app_handle {
-            let _ = handle.emit(
-                "funasr-status",
-                serde_json::json!({
-                    "status": "crashed",
-                    "message": "语音识别引擎连接已断开，正在准备重启..."
-                }),
-            );
+            emit_funasr_status(handle, "crashed", "语音识别引擎连接已断开，正在准备重启...");
         }
     }
 }
@@ -919,25 +855,37 @@ async fn try_send_exit_command(process: &mut FunasrProcess) -> Result<(), AppErr
     Ok(())
 }
 
-pub async fn push_gpu_idle_seconds(state: &AppState, seconds: u64) -> Result<(), AppError> {
-    let has_process = {
-        let guard = state.engine.funasr_process.lock().await;
-        guard.is_some()
-    };
-    if !has_process {
+async fn push_server_setting(
+    state: &AppState,
+    command: &ServerCommand,
+    require_true: bool,
+    default_error: &str,
+) -> Result<(), AppError> {
+    if state.engine.funasr_process.lock().await.is_none() {
         return Ok(());
     }
-    let response =
-        send_command_to_server::<tauri::Wry>(state, &ServerCommand::SetGpuIdle { seconds }, None)
-            .await?;
-    if response.success == Some(false) {
+    let response = send_command_to_server::<tauri::Wry>(state, command, None).await?;
+    let failed = if require_true {
+        response.success != Some(true)
+    } else {
+        response.success == Some(false)
+    };
+    if failed {
         return Err(AppError::Asr(
-            response
-                .error
-                .unwrap_or_else(|| "设置 GPU 空闲卸载失败".to_string()),
+            response.error.unwrap_or_else(|| default_error.to_string()),
         ));
     }
     Ok(())
+}
+
+pub async fn push_gpu_idle_seconds(state: &AppState, seconds: u64) -> Result<(), AppError> {
+    push_server_setting(
+        state,
+        &ServerCommand::SetGpuIdle { seconds },
+        false,
+        "设置 GPU 空闲卸载失败",
+    )
+    .await
 }
 
 async fn sync_audio_processing_at_start(
@@ -967,33 +915,20 @@ pub async fn push_audio_processing_enabled(
     state: &AppState,
     enabled: bool,
 ) -> Result<(), AppError> {
-    if state.engine.funasr_process.lock().await.is_none() {
-        return Ok(());
-    }
-    let response = send_command_to_server::<tauri::Wry>(
+    push_server_setting(
         state,
         &ServerCommand::SetAudioProcessing { enabled },
-        None,
+        true,
+        "音频处理设置失败",
     )
-    .await?;
-    if response.success != Some(true) {
-        return Err(AppError::Asr(
-            response.error.unwrap_or_else(|| "音频处理设置失败".into()),
-        ));
-    }
-    Ok(())
+    .await
 }
 
 pub async fn check_status(
     state: &AppState,
     app_handle: &tauri::AppHandle,
 ) -> Result<FunASRStatus, AppError> {
-    let has_process = {
-        let guard = state.engine.funasr_process.lock().await;
-        guard.is_some()
-    };
-
-    if !has_process {
+    if state.engine.funasr_process.lock().await.is_none() {
         let engine = paths::read_engine_config();
         if paths::is_online_engine(&engine) {
             let has_key = !state.read_online_asr_api_key().is_empty();
@@ -1002,25 +937,24 @@ pub async fn check_status(
                 _ => "GLM-ASR",
             };
             return Ok(FunASRStatus {
-                running: true,
-                ready: has_key,
-                model_loaded: true,
                 device: Some("cloud".into()),
-                gpu_name: None,
-                gpu_memory_total: None,
-                message: if has_key {
-                    format!("{} 在线服务就绪", label)
-                } else {
-                    format!("请配置 {} API Key", label)
-                },
                 engine: Some(engine),
                 models_present: Some(true),
                 missing_models: Some(Vec::new()),
                 model_state: Some(ModelState::Ready),
                 corrupt_models: Some(Vec::new()),
+                ..status_with_defaults(
+                    true,
+                    has_key,
+                    true,
+                    if has_key {
+                        format!("{label} 在线服务就绪")
+                    } else {
+                        format!("请配置 {label} API Key")
+                    },
+                )
             });
         }
-
         if state.engine.is_funasr_starting() {
             return Ok(status_with_defaults(
                 true,
@@ -1029,50 +963,52 @@ pub async fn check_status(
                 "FunASR 服务器正在启动，模型加载中...".to_string(),
             ));
         }
-        let model_check = inspect_model_files_for_engine(&engine);
+        let check = inspect_model_files_for_engine(&engine);
         return Ok(FunASRStatus {
-            message: match model_check.model_state {
-                ModelState::Ready => "FunASR 服务器未运行".to_string(),
-                ModelState::Missing => "模型文件未下载，请先下载模型".to_string(),
-                ModelState::Corrupt => "模型文件校验失败，请修复模型".to_string(),
-            },
             engine: Some(engine),
-            models_present: Some(model_check.all_present),
-            missing_models: Some(model_check.missing_models.clone()),
-            model_state: Some(model_check.model_state),
-            corrupt_models: Some(model_check.corrupt_models.clone()),
-            ..status_with_defaults(false, false, false, String::new())
+            models_present: Some(check.all_present),
+            missing_models: Some(check.missing_models),
+            model_state: Some(check.model_state),
+            corrupt_models: Some(check.corrupt_models),
+            ..status_with_defaults(
+                false,
+                false,
+                false,
+                match check.model_state {
+                    ModelState::Ready => "FunASR 服务器未运行",
+                    ModelState::Missing => "模型文件未下载，请先下载模型",
+                    ModelState::Corrupt => "模型文件校验失败，请修复模型",
+                }
+                .to_string(),
+            )
         });
     }
 
     match send_command_to_server(state, &ServerCommand::Status, Some(app_handle)).await {
         Ok(response) => {
             let model_loaded = response.is_model_loaded();
-
             let initialized = response.initialized.unwrap_or(false) || model_loaded;
             if initialized {
                 state.set_funasr_ready(true);
             }
-
-            let ready = state.is_funasr_ready() || initialized;
-            let message = response
-                .message
-                .or(response.error)
-                .unwrap_or_else(|| "服务器运行中".to_string());
-
             Ok(FunASRStatus {
-                running: true,
-                ready,
-                model_loaded,
                 device: response.device,
                 gpu_name: response.gpu_name,
                 gpu_memory_total: response.gpu_memory_total,
-                message,
                 engine: response.engine,
                 models_present: Some(true),
                 missing_models: Some(Vec::new()),
                 model_state: Some(ModelState::Ready),
                 corrupt_models: Some(Vec::new()),
+                ..status_with_defaults(
+                    true,
+                    state.is_funasr_ready() || initialized,
+                    model_loaded,
+                    response
+                        .message
+                        .or(response.error)
+                        .unwrap_or_else(|| "服务器运行中".to_string()),
+                )
             })
         }
         Err(e) => {
@@ -1103,26 +1039,18 @@ pub async fn stop_server(state: &AppState) -> Result<(), AppError> {
         }
     }
 
-    let mut process = {
-        let mut guard = state.engine.funasr_process.lock().await;
-        guard.take()
-    };
-
+    let mut process = state.engine.funasr_process.lock().await.take();
     if let Some(ref mut child_process) = process {
         if let Err(err) = try_send_exit_command(child_process).await {
             log::debug!("发送 FunASR 退出命令失败，准备直接等待/终止进程: {}", err);
         }
-
-        let wait_result = tokio::time::timeout(
-            tokio::time::Duration::from_secs(SERVER_EXIT_WAIT_TIMEOUT_SECS),
+        match tokio::time::timeout(
+            Duration::from_secs(SERVER_EXIT_WAIT_TIMEOUT_SECS),
             child_process.child.wait(),
         )
-        .await;
-
-        match wait_result {
-            Ok(Ok(status)) => {
-                log::info!("FunASR 进程已退出，状态码: {}", status);
-            }
+        .await
+        {
+            Ok(Ok(status)) => log::info!("FunASR 进程已退出，状态码: {}", status),
             _ => {
                 log::warn!("FunASR 进程未响应退出命令，强制终止...");
                 if let Err(e) = child_process.child.kill().await {
@@ -1134,7 +1062,6 @@ pub async fn stop_server(state: &AppState) -> Result<(), AppError> {
 
     state.set_funasr_ready(false);
     state.set_inline_audio_transport(None);
-
     log::info!("FunASR 服务器已停止");
     Ok(())
 }
@@ -1150,9 +1077,7 @@ fn is_hf_repo_ready(repo_id: &str, required_file: Option<&str>) -> bool {
 
 fn hf_repo_model_state(repo_id: &str, required_file: Option<&str>) -> ModelState {
     let cache_root = get_hf_cache_root();
-    let dir_name = format!("models--{}", repo_id.replace('/', "--"));
-    let repo_dir = cache_root.join(&dir_name);
-
+    let repo_dir = cache_root.join(format!("models--{}", repo_id.replace('/', "--")));
     log::info!(
         "模型检查: repo={}, cache_root={}, repo_dir={}, exists={}",
         repo_id,
@@ -1160,10 +1085,9 @@ fn hf_repo_model_state(repo_id: &str, required_file: Option<&str>) -> ModelState
         repo_dir.display(),
         repo_dir.is_dir()
     );
-
     match std::fs::metadata(&repo_dir) {
-        Ok(metadata) if metadata.is_dir() => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ModelState::Missing,
+        Ok(m) if m.is_dir() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ModelState::Missing,
         _ => return ModelState::Corrupt,
     }
 
@@ -1183,39 +1107,37 @@ fn hf_repo_model_state(repo_id: &str, required_file: Option<&str>) -> ModelState
             };
         }
     };
-
-    let mut snapshots = match entries
-        .map(|entry| entry.map(|entry| entry.path()))
+    let Ok(mut snapshots) = entries
+        .map(|entry| entry.map(|e| e.path()))
         .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(snapshots) => snapshots,
-        Err(_) => return ModelState::Corrupt,
+    else {
+        return ModelState::Corrupt;
     };
     snapshots.sort();
     if let Ok(revision) = std::fs::read_to_string(repo_dir.join("refs/main")) {
-        if let Some(index) = snapshots.iter().position(|path| {
-            path.file_name().and_then(|name| name.to_str()) == Some(revision.trim())
-        }) {
-            let selected = snapshots.remove(index);
+        if let Some(i) = snapshots
+            .iter()
+            .position(|p| p.file_name().and_then(|n| n.to_str()) == Some(revision.trim()))
+        {
+            let selected = snapshots.remove(i);
             snapshots.insert(0, selected);
         }
     }
     let mut model_state = ModelState::Missing;
     for snapshot_path in snapshots {
         model_state = ModelState::Corrupt;
-        if !snapshot_path.is_dir() {
-            continue;
-        }
-        if required_file.is_some_and(|filename| {
-            !std::fs::metadata(snapshot_path.join(filename))
-                .is_ok_and(|meta| meta.is_file() && meta.len() >= 1_000_000)
-        }) {
+        if !snapshot_path.is_dir()
+            || required_file.is_some_and(|filename| {
+                !std::fs::metadata(snapshot_path.join(filename))
+                    .is_ok_and(|meta| meta.is_file() && meta.len() >= 1_000_000)
+            })
+        {
             continue;
         }
         log::info!("检查 snapshot: {}", snapshot_path.display());
         let manifest_present = !matches!(
             std::fs::symlink_metadata(snapshot_path.join(HF_COMPLETE_MANIFEST_NAME)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
         );
         let ready = if manifest_present {
             snapshot_matches_completion_manifest_for_file(&snapshot_path, required_file)
@@ -1227,7 +1149,6 @@ fn hf_repo_model_state(repo_id: &str, required_file: Option<&str>) -> ModelState
             return ModelState::Ready;
         }
     }
-
     log::warn!("模型未就绪: {} — 未找到完整下载清单或文件校验失败", repo_id);
     model_state
 }
@@ -1237,11 +1158,13 @@ fn snapshot_matches_completion_manifest(snapshot_path: &std::path::Path) -> bool
     snapshot_matches_completion_manifest_for_file(snapshot_path, None)
 }
 
+const WEIGHT_EXTS: &[&str] = &[".pt", ".bin", ".safetensors", ".onnx", ".gguf"];
+const MIN_WEIGHT_SIZE: u64 = 1_000_000;
+
 fn snapshot_matches_completion_manifest_for_file(
     snapshot_path: &std::path::Path,
     required_file: Option<&str>,
 ) -> bool {
-    const MIN_SIZE: u64 = 1_000_000;
     let manifest_path = snapshot_path.join(HF_COMPLETE_MANIFEST_NAME);
     let data = match std::fs::read_to_string(&manifest_path) {
         Ok(data) => data,
@@ -1261,51 +1184,46 @@ fn snapshot_matches_completion_manifest_for_file(
             return false;
         }
     };
-    let Some(files) = manifest.get("files").and_then(|value| value.as_array()) else {
+    let Some(files) = manifest.get("files").and_then(|v| v.as_array()) else {
         return false;
     };
-    let mut has_weight = false;
-    let mut has_required_file = required_file.is_none();
+    let (mut has_weight, mut has_required_file) = (false, required_file.is_none());
     for item in files {
-        let Some(rel_path) = item.get("path").and_then(|value| value.as_str()) else {
-            return false;
-        };
-        let Some(expected_size) = item.get("size").and_then(|value| value.as_u64()) else {
+        let (Some(rel_path), Some(expected_size)) = (
+            item.get("path").and_then(|v| v.as_str()),
+            item.get("size").and_then(|v| v.as_u64()),
+        ) else {
             return false;
         };
         let normalized = rel_path.replace('\\', "/");
         if normalized.is_empty()
             || !std::path::Path::new(&normalized)
                 .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_)))
+                .all(|p| matches!(p, std::path::Component::Normal(_)))
         {
             return false;
         }
         let path = snapshot_path.join(normalized);
-        let actual_size = match std::fs::metadata(&path) {
-            Ok(meta) if meta.is_file() => meta.len(),
-            _ => return false,
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return false;
         };
-        if actual_size != expected_size {
+        if !meta.is_file() || meta.len() != expected_size {
             return false;
         }
         match item.get("sha256") {
             None | Some(serde_json::Value::Null) => {}
-            Some(serde_json::Value::String(expected_hash)) => {
-                if expected_hash.len() != 64
-                    || !expected_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                {
-                    return false;
-                }
+            Some(serde_json::Value::String(expected_hash))
+                if expected_hash.len() == 64
+                    && expected_hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
                 let Ok(mut file) = std::fs::File::open(&path) else {
                     return false;
                 };
-                let mut hash = Sha256::new();
-                let mut buffer = [0_u8; 64 * 1024];
+                let (mut hash, mut buf) = (Sha256::new(), [0_u8; 64 * 1024]);
                 loop {
-                    match file.read(&mut buffer) {
+                    match file.read(&mut buf) {
                         Ok(0) => break,
-                        Ok(count) => hash.update(&buffer[..count]),
+                        Ok(n) => hash.update(&buf[..n]),
                         Err(_) => return false,
                     }
                 }
@@ -1315,41 +1233,30 @@ fn snapshot_matches_completion_manifest_for_file(
             }
             _ => return false,
         }
-        if required_file == Some(rel_path) {
-            has_required_file = true;
-        }
-        if [".pt", ".bin", ".safetensors", ".onnx", ".gguf"]
-            .iter()
-            .any(|ext| rel_path.ends_with(ext))
-            && actual_size >= MIN_SIZE
-        {
-            has_weight = true;
-        }
+        has_required_file |= required_file == Some(rel_path);
+        has_weight |=
+            WEIGHT_EXTS.iter().any(|e| rel_path.ends_with(e)) && meta.len() >= MIN_WEIGHT_SIZE;
     }
     has_weight && has_required_file
 }
 
 fn snapshot_matches_legacy_weight_check(snapshot_path: &std::path::Path) -> bool {
-    const MIN_SIZE: u64 = 1_000_000;
-    const WEIGHT_EXTS: &[&str] = &[".pt", ".bin", ".safetensors", ".onnx", ".gguf"];
-
-    fn visit(dir: &std::path::Path, exts: &[&str], min_size: u64) -> Option<bool> {
-        let entries = std::fs::read_dir(dir).ok()?;
+    fn visit(dir: &std::path::Path) -> Option<bool> {
         let mut has_weight = false;
-        for entry in entries.filter_map(Result::ok) {
+        for entry in std::fs::read_dir(dir).ok()?.filter_map(Result::ok) {
             let path = entry.path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if name.ends_with(".incomplete") {
                 return Some(false);
             }
             if path.is_dir() {
-                match visit(&path, exts, min_size) {
+                match visit(&path) {
                     Some(true) => has_weight = true,
-                    Some(false) | None => return Some(false),
+                    _ => return Some(false),
                 }
-            } else if exts.iter().any(|ext| name.ends_with(ext)) {
+            } else if WEIGHT_EXTS.iter().any(|e| name.ends_with(e)) {
                 match std::fs::metadata(&path) {
-                    Ok(meta) if meta.len() >= min_size => has_weight = true,
+                    Ok(meta) if meta.len() >= MIN_WEIGHT_SIZE => has_weight = true,
                     Ok(_) => {}
                     Err(_) => return Some(false),
                 }
@@ -1358,7 +1265,7 @@ fn snapshot_matches_legacy_weight_check(snapshot_path: &std::path::Path) -> bool
         Some(has_weight)
     }
 
-    let ready = visit(snapshot_path, WEIGHT_EXTS, MIN_SIZE).unwrap_or(false);
+    let ready = visit(snapshot_path).unwrap_or(false);
     if ready {
         log::warn!(
             "模型 snapshot 缺少完整性清单，按旧版权重文件检查兼容放行: {}",
@@ -1383,9 +1290,6 @@ fn inspect_model_files_for_engine(engine: &str) -> ModelCheckResult {
         };
     }
 
-    let cache_root = get_hf_cache_root();
-    let cache_path = cache_root.to_string_lossy().to_string();
-
     let normalized_engine = if matches!(engine, "confucius4-r2t2" | "qwen3-asr-1.7b") {
         "confucius4-r2t2"
     } else {
@@ -1400,24 +1304,21 @@ fn inspect_model_files_for_engine(engine: &str) -> ModelCheckResult {
             "Qwen3-ASR 0.6B Q8模型",
         )
     };
-    let mut missing_models = Vec::new();
-    let mut corrupt_models = Vec::new();
-    let model_state = report_model_repo_file_state(
-        repo_id,
-        Some(filename),
-        description,
-        &mut missing_models,
-        &mut corrupt_models,
-    );
+    let model_state = hf_repo_model_state(repo_id, Some(filename));
+    let (mut missing_models, mut corrupt_models) = (Vec::new(), Vec::new());
+    match model_state {
+        ModelState::Ready => log::info!("模型文件已就位: {} ({})", description, repo_id),
+        ModelState::Missing => missing_models.push(description.to_string()),
+        ModelState::Corrupt => corrupt_models.push(description.to_string()),
+    }
     let asr_present = model_state == ModelState::Ready;
-
     ModelCheckResult {
         all_present: asr_present,
         asr_model: asr_present,
         vad_model: true,
         punc_model: true,
         engine: normalized_engine.to_string(),
-        cache_path,
+        cache_path: get_hf_cache_root().to_string_lossy().to_string(),
         missing_models,
         model_state,
         corrupt_models,

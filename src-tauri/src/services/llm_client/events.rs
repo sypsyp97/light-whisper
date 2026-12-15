@@ -1,21 +1,31 @@
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 
 use crate::state::AppState;
+
+fn with_session(mut payload: Value, session_id: Option<u64>) -> Value {
+    if let Some(session_id) = session_id {
+        payload["sessionId"] = json!(session_id);
+    }
+    payload
+}
+
+fn mark_warning(app_handle: &tauri::AppHandle, session_id: Option<u64>) {
+    if let (Some(state), Some(session_id)) = (app_handle.try_state::<AppState>(), session_id) {
+        state.ui.mark_api_warning(session_id);
+    }
+}
 
 pub(crate) fn emit_api_warning(
     app_handle: &tauri::AppHandle,
     message: &str,
     session_id: Option<u64>,
 ) {
-    let mut payload = serde_json::json!({ "message": message });
-    if let Some(session_id) = session_id {
-        if let Some(state) = app_handle.try_state::<AppState>() {
-            state.ui.mark_api_warning(session_id);
-        }
-        payload["sessionId"] = serde_json::json!(session_id);
-    }
-    let _ = app_handle.emit("api-warning", payload);
+    mark_warning(app_handle, session_id);
+    let _ = app_handle.emit(
+        "api-warning",
+        with_session(json!({ "message": message }), session_id),
+    );
 }
 
 pub(crate) fn build_stream_event_payload(
@@ -23,17 +33,14 @@ pub(crate) fn build_stream_event_payload(
     chunk: Option<&str>,
     tokens: usize,
 ) -> Value {
-    let mut payload = serde_json::json!({ "status": "streaming" });
+    let mut payload = json!({ "status": "streaming" });
     if let Some(chunk) = chunk {
-        payload["chunk"] = serde_json::json!(chunk);
+        payload["chunk"] = json!(chunk);
     }
     if tokens > 0 {
-        payload["tokens"] = serde_json::json!(tokens);
+        payload["tokens"] = json!(tokens);
     }
-    if let Some(session_id) = session_id {
-        payload["sessionId"] = serde_json::json!(session_id);
-    }
-    payload
+    with_session(payload, session_id)
 }
 
 pub(crate) fn emit_stream_event(
@@ -43,28 +50,24 @@ pub(crate) fn emit_stream_event(
     chunk: Option<&str>,
     tokens: usize,
 ) {
-    if let (Some(app_handle), Some(event_name)) = (app_handle, event_name) {
-        if event_name == "ai-polish-status" && (chunk.is_some() || tokens > 0) {
-            if let Some(session_id) = session_id {
-                app_handle
-                    .state::<AppState>()
-                    .mark_ai_polish_stream_started(session_id);
-            }
+    let (Some(app_handle), Some(event_name)) = (app_handle, event_name) else {
+        return;
+    };
+    if event_name == "ai-polish-status" && (chunk.is_some() || tokens > 0) {
+        if let Some(session_id) = session_id {
+            app_handle
+                .state::<AppState>()
+                .mark_ai_polish_stream_started(session_id);
         }
-        let payload = build_stream_event_payload(session_id, chunk, tokens);
-        let _ = app_handle.emit(event_name, payload);
     }
+    let _ = app_handle.emit(
+        event_name,
+        build_stream_event_payload(session_id, chunk, tokens),
+    );
 }
 
 pub(crate) fn build_stream_error_payload(session_id: Option<u64>, message: &str) -> Value {
-    let mut payload = serde_json::json!({
-        "status": "error",
-        "message": message,
-    });
-    if let Some(session_id) = session_id {
-        payload["sessionId"] = serde_json::json!(session_id);
-    }
-    payload
+    with_session(json!({ "status": "error", "message": message }), session_id)
 }
 
 pub(crate) fn emit_stream_error_event(
@@ -73,17 +76,13 @@ pub(crate) fn emit_stream_error_event(
     session_id: Option<u64>,
     message: &str,
 ) {
-    if let (Some(app_handle), Some(event_name)) = (app_handle, event_name) {
-        if event_name == "ai-polish-status" {
-            if let (Some(state), Some(session_id)) =
-                (app_handle.try_state::<AppState>(), session_id)
-            {
-                state.ui.mark_api_warning(session_id);
-            }
-        }
-        let payload = build_stream_error_payload(session_id, message);
-        let _ = app_handle.emit(event_name, payload);
+    let (Some(app_handle), Some(event_name)) = (app_handle, event_name) else {
+        return;
+    };
+    if event_name == "ai-polish-status" {
+        mark_warning(app_handle, session_id);
     }
+    let _ = app_handle.emit(event_name, build_stream_error_payload(session_id, message));
 }
 
 fn url_citation_payload(value: &Value) -> Option<Value> {
@@ -94,11 +93,12 @@ fn url_citation_payload(value: &Value) -> Option<Value> {
     if url.is_empty() {
         return None;
     }
-    let title = value["title"].as_str().unwrap_or(url).trim();
-    Some(serde_json::json!({
-        "title": if title.is_empty() { url } else { title },
-        "url": url,
-    }))
+    let title = value["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(url);
+    Some(json!({ "title": title, "url": url }))
 }
 
 pub(crate) fn collect_url_citation_payloads(value: &Value, citations: &mut Vec<Value>) {
@@ -111,16 +111,12 @@ pub(crate) fn collect_url_citation_payloads(value: &Value, citations: &mut Vec<V
         }
     }
     match value {
-        Value::Array(items) => {
-            for item in items {
-                collect_url_citation_payloads(item, citations);
-            }
-        }
-        Value::Object(map) => {
-            for item in map.values() {
-                collect_url_citation_payloads(item, citations);
-            }
-        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|i| collect_url_citation_payloads(i, citations)),
+        Value::Object(map) => map
+            .values()
+            .for_each(|i| collect_url_citation_payloads(i, citations)),
         _ => {}
     }
 }
@@ -137,13 +133,10 @@ pub(crate) fn emit_stream_citations(
     let mut citations = Vec::new();
     collect_url_citation_payloads(value, &mut citations);
     for source in citations {
-        let mut payload = serde_json::json!({
-            "status": "citation",
-            "source": source,
-        });
-        if let Some(session_id) = session_id {
-            payload["sessionId"] = serde_json::json!(session_id);
-        }
+        let payload = with_session(
+            json!({ "status": "citation", "source": source }),
+            session_id,
+        );
         let _ = app_handle.emit(event_name, payload);
     }
 }

@@ -2,29 +2,17 @@ import { useEffect, useState } from "react";
 import { Database } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
-
 import { setHistorySettings } from "@/api/tauri";
 import type { HistorySettings, UserProfile } from "@/types";
 
-interface HistorySettingsSectionProps {
-  profile: UserProfile | null;
-  onSaved: () => void;
-}
+const DEFAULT_SETTINGS: HistorySettings = { enabled: false, save_audio: false, retention_days: 90 };
 
-const DEFAULT_SETTINGS: HistorySettings = {
-  enabled: false,
-  save_audio: false,
-  retention_days: 90,
-};
-
-export default function HistorySettingsSection({ profile, onSaved }: HistorySettingsSectionProps) {
+export default function HistorySettingsSection({ profile, onSaved }: { profile: UserProfile | null; onSaved: () => void }) {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<HistorySettings>(DEFAULT_SETTINGS);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    setSettings(profile?.history_settings ?? DEFAULT_SETTINGS);
-  }, [profile?.history_settings]);
+  useEffect(() => { setSettings(profile?.history_settings ?? DEFAULT_SETTINGS); }, [profile?.history_settings]);
 
   const persist = async (next: HistorySettings) => {
     const normalized = { ...next, save_audio: next.enabled ? next.save_audio : false };
@@ -37,9 +25,7 @@ export default function HistorySettingsSection({ profile, onSaved }: HistorySett
       setSettings(profile?.history_settings ?? DEFAULT_SETTINGS);
       onSaved();
       toast.error(t("settings.historySaveFailed"));
-    } finally {
-      setSaving(false);
-    }
+    } finally { setSaving(false); }
   };
 
   return (
@@ -50,59 +36,33 @@ export default function HistorySettingsSection({ profile, onSaved }: HistorySett
       </div>
       <div className="settings-column history-settings-column">
         <p className="settings-hint settings-hint-flush">{t("settings.historySettingsHint")}</p>
-
-        <div className="settings-row">
-          <div className="settings-column history-setting-copy">
-            <span className="permission-label">{t("settings.historyEnabled")}</span>
-            <span className="settings-hint settings-hint-flush">{t("settings.historyEnabledHint")}</span>
+        {([
+          ["enabled", "settings.historyEnabled", "settings.historyEnabledHint", false],
+          ["save_audio", "settings.historySaveAudio", "settings.historySaveAudioHint", !settings.enabled],
+        ] as const).map(([field, labelKey, hintKey, disabled]) => (
+          <div key={field} className="settings-row">
+            <div className="settings-column history-setting-copy">
+              <span className="permission-label">{t(labelKey)}</span>
+              <span className="settings-hint settings-hint-flush">{t(hintKey)}</span>
+            </div>
+            <button
+              type="button" role="switch" aria-checked={settings[field]} aria-label={t(labelKey)}
+              className="toggle-switch" data-active={settings[field]} disabled={disabled || saving}
+              onClick={() => { void persist({ ...settings, [field]: !settings[field] }); }}
+            >
+              <div className="toggle-knob" />
+            </button>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={settings.enabled}
-            aria-label={t("settings.historyEnabled")}
-            className="toggle-switch"
-            data-active={settings.enabled}
-            disabled={saving}
-            onClick={() => { void persist({ ...settings, enabled: !settings.enabled }); }}
-          >
-            <div className="toggle-knob" />
-          </button>
-        </div>
-
-        <div className="settings-row">
-          <div className="settings-column history-setting-copy">
-            <span className="permission-label">{t("settings.historySaveAudio")}</span>
-            <span className="settings-hint settings-hint-flush">{t("settings.historySaveAudioHint")}</span>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={settings.save_audio}
-            aria-label={t("settings.historySaveAudio")}
-            className="toggle-switch"
-            data-active={settings.save_audio}
-            disabled={!settings.enabled || saving}
-            onClick={() => { void persist({ ...settings, save_audio: !settings.save_audio }); }}
-          >
-            <div className="toggle-knob" />
-          </button>
-        </div>
-
+        ))}
         <label className="settings-column history-retention-field">
           <span className="permission-label">{t("settings.historyRetention")}</span>
           <select
-            className="settings-input"
-            value={settings.retention_days}
-            disabled={!settings.enabled || saving}
-            onChange={(event) => {
-              void persist({ ...settings, retention_days: Number(event.target.value) });
-            }}
+            className="settings-input" value={settings.retention_days} disabled={!settings.enabled || saving}
+            onChange={(e) => { void persist({ ...settings, retention_days: Number(e.target.value) }); }}
           >
-            <option value={30}>{t("settings.historyRetention30")}</option>
-            <option value={90}>{t("settings.historyRetention90")}</option>
-            <option value={365}>{t("settings.historyRetention365")}</option>
-            <option value={0}>{t("settings.historyRetentionForever")}</option>
+            {([[30, "30"], [90, "90"], [365, "365"], [0, "Forever"]] as const).map(([value, suffix]) => (
+              <option key={value} value={value}>{t(`settings.historyRetention${suffix}`)}</option>
+            ))}
           </select>
         </label>
       </div>

@@ -4,51 +4,31 @@ const BLOCKED_ELEMENTS = "script,iframe,object,embed,form,input,button,textarea,
 
 export function sanitizeGoogleSearchEntryPointHtml(html: string): string {
   if (!html.trim() || html.length > 64_000) return "";
-  const document = new DOMParser().parseFromString(html, "text/html");
-  document.querySelectorAll(BLOCKED_ELEMENTS).forEach((element) => element.remove());
-  document.querySelectorAll("*").forEach((element) => {
-    for (const attribute of Array.from(element.attributes)) {
-      const name = attribute.name.toLowerCase();
-      if (name.startsWith("on") || name === "srcdoc") {
-        element.removeAttribute(attribute.name);
-      }
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  doc.querySelectorAll(BLOCKED_ELEMENTS).forEach((el) => el.remove());
+  doc.querySelectorAll("*").forEach((el) => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on") || name === "srcdoc") el.removeAttribute(attr.name);
     }
-    if (element instanceof HTMLAnchorElement) {
-      try {
-        const url = new URL(element.href);
-        if (url.protocol !== "https:") element.removeAttribute("href");
-      } catch {
-        element.removeAttribute("href");
-      }
-      element.removeAttribute("target");
+    if (el instanceof HTMLAnchorElement) {
+      try { if (new URL(el.href).protocol !== "https:") el.removeAttribute("href"); }
+      catch { el.removeAttribute("href"); }
+      el.removeAttribute("target");
     }
   });
-  const styles = Array.from(document.head.querySelectorAll("style"))
-    .map((style) => style.outerHTML)
-    .join("");
-  return `${styles}${document.body.innerHTML}`;
+  return `${Array.from(doc.head.querySelectorAll("style"), (s) => s.outerHTML).join("")}${doc.body.innerHTML}`;
 }
 
-export default function GoogleSearchEntryPoint({
-  html,
-  label,
-  onOpen,
-}: {
-  html: string;
-  label: string;
-  onOpen(url: string): void;
-}) {
+export default function GoogleSearchEntryPoint({ html, label, onOpen }: { html: string; label: string; onOpen(url: string): void }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
-
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
     root.innerHTML = sanitizeGoogleSearchEntryPointHtml(html);
     const handleClick = (event: Event) => {
-      const anchor = event.composedPath().find(
-        (node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement,
-      );
+      const anchor = event.composedPath().find((n): n is HTMLAnchorElement => n instanceof HTMLAnchorElement);
       if (!anchor?.href) return;
       event.preventDefault();
       event.stopPropagation();
@@ -57,6 +37,5 @@ export default function GoogleSearchEntryPoint({
     root.addEventListener("click", handleClick);
     return () => root.removeEventListener("click", handleClick);
   }, [html, onOpen]);
-
   return <div ref={hostRef} className="subtitle-google-search-entry" aria-label={label} />;
 }

@@ -24,50 +24,25 @@ interface TranslationLanguagePickerProps {
 }
 
 export default function TranslationLanguagePicker({
-  value,
-  ariaLabel,
-  control,
-  allowOff = false,
-  maxLength,
-  onSelect,
+  value, ariaLabel, control, allowOff = false, maxLength, onSelect,
 }: TranslationLanguagePickerProps) {
   const { t } = useTranslation();
-  const isCommonLanguage = value !== null
-    && COMMON_TRANSLATION_LANGUAGES.includes(
-      value as typeof COMMON_TRANSLATION_LANGUAGES[number],
-    );
-  const isCustomLanguage = value !== null && !isCommonLanguage;
+  const isCommon = value !== null && COMMON_TRANSLATION_LANGUAGES.includes(value as typeof COMMON_TRANSLATION_LANGUAGES[number]);
+  const isCustom = value !== null && !isCommon;
   const [editingCustom, setEditingCustom] = useState(false);
-  const [customInput, setCustomInput] = useState(isCustomLanguage ? value : "");
+  const [customInput, setCustomInput] = useState(isCustom ? value : "");
 
-  useEffect(() => {
-    if (!control.open) setEditingCustom(false);
-  }, [control.open]);
+  useEffect(() => { if (!control.open) setEditingCustom(false); }, [control.open]);
+  useEffect(() => { if (!editingCustom) setCustomInput(isCustom ? value : ""); }, [editingCustom, isCustom, value]);
 
-  useEffect(() => {
-    if (!editingCustom) setCustomInput(isCustomLanguage ? value : "");
-  }, [editingCustom, isCustomLanguage, value]);
-
-  const select = (nextValue: string | null) => {
-    onSelect(nextValue);
-    setEditingCustom(false);
-    control.close();
-  };
-  const submitCustom = () => {
-    const nextValue = customInput.trim();
-    if (nextValue) select(nextValue);
-  };
+  const select = (next: string | null) => { onSelect(next); setEditingCustom(false); control.close(); };
+  const submitCustom = () => { const next = customInput.trim(); if (next) select(next); };
 
   return (
     <div className="picker-shell" ref={control.setRef}>
       <button
-        type="button"
-        className="picker-trigger"
-        data-open={control.open}
-        aria-haspopup="listbox"
-        aria-expanded={control.expanded}
-        aria-label={ariaLabel}
-        onClick={control.toggle}
+        type="button" className="picker-trigger" data-open={control.open}
+        aria-haspopup="listbox" aria-expanded={control.expanded} aria-label={ariaLabel} onClick={control.toggle}
       >
         <span className="picker-trigger-copy">
           <strong>{value ?? t("settings.off")}</strong>
@@ -80,42 +55,22 @@ export default function TranslationLanguagePicker({
         <div className={control.popoverClassName}>
           <div className="picker-list" role="listbox">
             {allowOff && (
-              <button
-                type="button"
-                className="picker-option"
-                data-active={value === null}
-                onClick={() => select(null)}
-              >
-                <span className="picker-option-copy">
-                  <strong>{t("settings.off")}</strong>
-                </span>
+              <button type="button" className="picker-option" data-active={value === null} onClick={() => select(null)}>
+                <span className="picker-option-copy"><strong>{t("settings.off")}</strong></span>
               </button>
             )}
             <button
-              type="button"
-              className="picker-option"
-              data-active={isCustomLanguage}
-              onClick={() => {
-                setCustomInput(isCustomLanguage ? value : "");
-                setEditingCustom(true);
-              }}
+              type="button" className="picker-option" data-active={isCustom}
+              onClick={() => { setCustomInput(isCustom ? value : ""); setEditingCustom(true); }}
             >
               <span className="picker-option-copy">
                 <strong>{t("settings.customLang")}</strong>
-                <span>{isCustomLanguage ? value : t("settings.customLangPlaceholder")}</span>
+                <span>{isCustom ? value : t("settings.customLangPlaceholder")}</span>
               </span>
             </button>
             {COMMON_TRANSLATION_LANGUAGES.map((language) => (
-              <button
-                key={language}
-                type="button"
-                className="picker-option"
-                data-active={value === language}
-                onClick={() => select(language)}
-              >
-                <span className="picker-option-copy">
-                  <strong>{language}</strong>
-                </span>
+              <button key={language} type="button" className="picker-option" data-active={value === language} onClick={() => select(language)}>
+                <span className="picker-option-copy"><strong>{language}</strong></span>
               </button>
             ))}
           </div>
@@ -123,24 +78,14 @@ export default function TranslationLanguagePicker({
           {editingCustom && (
             <div className="picker-inline-row">
               <input
-                type="text"
-                className="settings-input"
-                placeholder={t("settings.customLangPlaceholder")}
-                aria-label={t("settings.customLangLabel")}
-                value={customInput}
-                maxLength={maxLength}
-                onChange={(event) => setCustomInput(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") submitCustom();
-                }}
-                autoFocus
+                type="text" className="settings-input" placeholder={t("settings.customLangPlaceholder")}
+                aria-label={t("settings.customLangLabel")} value={customInput} maxLength={maxLength} autoFocus
+                onChange={(e) => setCustomInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") submitCustom(); }}
               />
               <button
-                type="button"
-                className="picker-inline-button"
-                disabled={!customInput.trim()}
-                aria-label={t("settings.selectLanguage")}
-                onClick={submitCustom}
+                type="button" className="picker-inline-button" disabled={!customInput.trim()}
+                aria-label={t("settings.selectLanguage")} onClick={submitCustom}
               >
                 <Check size={14} />
               </button>

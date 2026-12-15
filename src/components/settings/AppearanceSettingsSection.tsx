@@ -11,12 +11,8 @@ const themeOptions = [
 ] as const;
 
 interface AppearancePickerProps {
-  isOpen: boolean;
-  isExpanded: boolean;
-  toggle: () => void;
-  close: () => void;
-  setRef: (element: HTMLDivElement | null) => void;
-  popoverClass: string;
+  isOpen: boolean; isExpanded: boolean; toggle: () => void; close: () => void;
+  setRef: (element: HTMLDivElement | null) => void; popoverClass: string;
 }
 
 export default function AppearanceSettingsSection({ picker }: { picker: AppearancePickerProps }) {
@@ -32,11 +28,9 @@ export default function AppearanceSettingsSection({ picker }: { picker: Appearan
       <div className="settings-grid-3">
         {themeOptions.map(({ mode, icon: Icon, labelKey }) => (
           <button
-            key={mode}
-            className="theme-btn settings-option-btn theme-option"
+            key={mode} className="theme-btn settings-option-btn theme-option"
             aria-label={t("settings.switchToTheme", { label: t(labelKey) })}
-            aria-pressed={theme === mode}
-            onClick={() => setTheme(mode)}
+            aria-pressed={theme === mode} onClick={() => setTheme(mode)}
           >
             <Icon size={20} strokeWidth={1.5} />
             <span className="settings-option-label">{t(labelKey)}</span>
@@ -48,13 +42,8 @@ export default function AppearanceSettingsSection({ picker }: { picker: Appearan
         <span className="settings-option-desc settings-row-label">{t("settings.language")}</span>
         <div ref={picker.setRef} className="settings-language-picker">
           <button
-            type="button"
-            className="picker-inline-button settings-language-trigger"
-            data-open={picker.isOpen}
-            aria-haspopup="listbox"
-            aria-expanded={picker.isExpanded}
-            aria-label={t("settings.language")}
-            onClick={picker.toggle}
+            type="button" className="picker-inline-button settings-language-trigger" data-open={picker.isOpen}
+            aria-haspopup="listbox" aria-expanded={picker.isExpanded} aria-label={t("settings.language")} onClick={picker.toggle}
           >
             <span>{i18n.language.startsWith("zh") ? "中文" : "English"}</span>
             <ChevronDown size={12} />
@@ -62,20 +51,10 @@ export default function AppearanceSettingsSection({ picker }: { picker: Appearan
           {picker.isOpen && (
             <div className={`${picker.popoverClass} settings-language-popover`}>
               <div className="picker-list" role="listbox">
-                {([
-                  { lang: "zh", label: "中文" },
-                  { lang: "en", label: "English" },
-                ] as const).map(({ lang, label }) => (
+                {([{ lang: "zh", label: "中文" }, { lang: "en", label: "English" }] as const).map(({ lang, label }) => (
                   <button
-                    key={lang}
-                    type="button"
-                    className="picker-option"
-                    data-active={i18n.language.startsWith(lang)}
-                    onClick={() => {
-                      void i18n.changeLanguage(lang);
-                      writeLocalStorage(LANGUAGE_STORAGE_KEY, lang);
-                      picker.close();
-                    }}
+                    key={lang} type="button" className="picker-option" data-active={i18n.language.startsWith(lang)}
+                    onClick={() => { void i18n.changeLanguage(lang); writeLocalStorage(LANGUAGE_STORAGE_KEY, lang); picker.close(); }}
                   >
                     <strong className="settings-language-option">{label}</strong>
                   </button>

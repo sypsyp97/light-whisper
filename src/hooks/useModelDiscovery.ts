@@ -5,11 +5,6 @@ import { useModelCatalog } from "@/hooks/useModelCatalog";
 
 type ModelFetcher = (silent: boolean) => Promise<AiModelListPayload>;
 
-interface ModelInvalidationOptions {
-  clearPolish: boolean;
-  clearAssistant: boolean;
-}
-
 interface UseModelDiscoveryOptions {
   polishModelsContext: string;
   polishHasAuth: boolean;
@@ -23,112 +18,53 @@ interface UseModelDiscoveryOptions {
 }
 
 export function useModelDiscovery({
-  polishModelsContext,
-  polishHasAuth,
-  polishMissingAuthMessage,
-  fetchPolishModels,
-  assistantModelsContext,
-  assistantHasAuth,
-  assistantUseSeparateModel,
-  assistantSharesPolishModels,
-  fetchAssistantModels,
+  polishModelsContext, polishHasAuth, polishMissingAuthMessage, fetchPolishModels,
+  assistantModelsContext, assistantHasAuth, assistantUseSeparateModel, assistantSharesPolishModels, fetchAssistantModels,
 }: UseModelDiscoveryOptions) {
-  const {
-    models: aiModels, error: aiModelsError, loading: aiModelsLoading,
-    sourceUrl: aiModelsSourceUrl, refresh: refreshPolishCatalog, reset: resetPolishCatalog,
-  } = useModelCatalog({ context: polishModelsContext, fetchModels: fetchPolishModels });
-  const {
-    models: assistantModels, error: assistantModelsError, loading: assistantModelsLoading,
-    refresh: refreshAssistantCatalog, reset: resetAssistantCatalog, share: shareAssistantCatalog,
-  } = useModelCatalog({ context: assistantModelsContext, fetchModels: fetchAssistantModels });
+  const polish = useModelCatalog({ context: polishModelsContext, fetchModels: fetchPolishModels });
+  const assistant = useModelCatalog({ context: assistantModelsContext, fetchModels: fetchAssistantModels });
 
   const refreshAiModels = useCallback(async (silent = false) => {
-    if (!polishHasAuth) {
-      resetPolishCatalog(polishMissingAuthMessage);
-      return;
-    }
-    await refreshPolishCatalog(silent);
-  }, [polishHasAuth, polishMissingAuthMessage, refreshPolishCatalog, resetPolishCatalog]);
-  const aiModelsFetch = useDebouncedCallback((silent: boolean) => {
-    void refreshAiModels(silent);
-  }, 700);
+    if (!polishHasAuth) { polish.reset(polishMissingAuthMessage); return; }
+    await polish.refresh(silent);
+  }, [polishHasAuth, polishMissingAuthMessage, polish.refresh, polish.reset]);
+  const aiModelsFetch = useDebouncedCallback((silent: boolean) => { void refreshAiModels(silent); }, 700);
 
   const refreshAssistantModels = useCallback(async (silent = false) => {
-    if (assistantSharesPolishModels) {
-      shareAssistantCatalog(aiModels);
-      return;
-    }
-    if (!assistantHasAuth) {
-      resetAssistantCatalog();
-      return;
-    }
-    await refreshAssistantCatalog(silent);
-  }, [aiModels, assistantHasAuth, assistantSharesPolishModels, refreshAssistantCatalog, resetAssistantCatalog, shareAssistantCatalog]);
-  const assistantModelsFetch = useDebouncedCallback((silent: boolean) => {
-    void refreshAssistantModels(silent);
-  }, 700);
+    if (assistantSharesPolishModels) { assistant.share(polish.models); return; }
+    if (!assistantHasAuth) { assistant.reset(); return; }
+    await assistant.refresh(silent);
+  }, [polish.models, assistantHasAuth, assistantSharesPolishModels, assistant.refresh, assistant.reset, assistant.share]);
+  const assistantModelsFetch = useDebouncedCallback((silent: boolean) => { void refreshAssistantModels(silent); }, 700);
 
   useEffect(() => {
-    if (!polishHasAuth) {
-      aiModelsFetch.cancel();
-      resetPolishCatalog();
-      return;
-    }
+    if (!polishHasAuth) { aiModelsFetch.cancel(); polish.reset(); return; }
     aiModelsFetch.schedule(true);
     return aiModelsFetch.cancel;
-  }, [aiModelsFetch, polishHasAuth, polishModelsContext, resetPolishCatalog]);
+  }, [aiModelsFetch, polishHasAuth, polishModelsContext, polish.reset]);
 
-  const sharedAssistantModels = assistantSharesPolishModels ? aiModels : null;
+  const sharedAssistantModels = assistantSharesPolishModels ? polish.models : null;
   useEffect(() => {
-    if (!assistantUseSeparateModel) {
+    if (!assistantUseSeparateModel || (sharedAssistantModels === null && !assistantHasAuth)) {
       assistantModelsFetch.cancel();
-      resetAssistantCatalog();
+      assistant.reset();
       return;
     }
-    if (sharedAssistantModels !== null) {
-      shareAssistantCatalog(sharedAssistantModels);
-      return;
-    }
-    if (!assistantHasAuth) {
-      assistantModelsFetch.cancel();
-      resetAssistantCatalog();
-      return;
-    }
+    if (sharedAssistantModels !== null) { assistant.share(sharedAssistantModels); return; }
     assistantModelsFetch.schedule(true);
     return assistantModelsFetch.cancel;
-  }, [assistantHasAuth, assistantModelsContext, assistantModelsFetch, assistantUseSeparateModel, resetAssistantCatalog, sharedAssistantModels, shareAssistantCatalog]);
+  }, [assistantHasAuth, assistantModelsContext, assistantModelsFetch, assistantUseSeparateModel, assistant.reset, sharedAssistantModels, assistant.share]);
 
-  const refreshAiModelsNow = useCallback(() => {
-    aiModelsFetch.cancel();
-    return refreshAiModels();
-  }, [aiModelsFetch, refreshAiModels]);
-  const refreshAssistantModelsNow = useCallback(() => {
-    assistantModelsFetch.cancel();
-    return refreshAssistantModels();
-  }, [assistantModelsFetch, refreshAssistantModels]);
-  const invalidateModels = useCallback(({ clearPolish, clearAssistant }: ModelInvalidationOptions) => {
-    if (clearPolish) {
-      aiModelsFetch.cancel();
-      resetPolishCatalog();
-    }
-    if (clearAssistant) {
-      assistantModelsFetch.cancel();
-      resetAssistantCatalog();
-    }
-  }, [aiModelsFetch, assistantModelsFetch, resetAssistantCatalog, resetPolishCatalog]);
+  const refreshAiModelsNow = useCallback(() => { aiModelsFetch.cancel(); return refreshAiModels(); }, [aiModelsFetch, refreshAiModels]);
+  const refreshAssistantModelsNow = useCallback(() => { assistantModelsFetch.cancel(); return refreshAssistantModels(); }, [assistantModelsFetch, refreshAssistantModels]);
+  const invalidateModels = useCallback(({ clearPolish, clearAssistant }: { clearPolish: boolean; clearAssistant: boolean }) => {
+    if (clearPolish) { aiModelsFetch.cancel(); polish.reset(); }
+    if (clearAssistant) { assistantModelsFetch.cancel(); assistant.reset(); }
+  }, [aiModelsFetch, assistantModelsFetch, assistant.reset, polish.reset]);
 
   return {
-    aiModels,
-    aiModelsError,
-    aiModelsLoading,
-    aiModelsSourceUrl,
-    assistantModels,
-    assistantModelsError,
-    assistantModelsLoading,
-    invalidateModels,
-    refreshAiModels,
-    refreshAiModelsNow,
-    refreshAssistantModels,
-    refreshAssistantModelsNow,
+    aiModels: polish.models, aiModelsError: polish.error, aiModelsLoading: polish.loading, aiModelsSourceUrl: polish.sourceUrl,
+    assistantModels: assistant.models, assistantModelsError: assistant.error, assistantModelsLoading: assistant.loading,
+    invalidateModels, refreshAiModels, refreshAiModelsNow, refreshAssistantModels, refreshAssistantModelsNow,
   };
 }

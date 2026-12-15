@@ -1,37 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import i18n from "@/i18n";
-import {
-  disable as disableAutostart,
-  enable as enableAutostart,
-  isEnabled as isAutostartEnabled,
-} from "@tauri-apps/plugin-autostart";
+import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from "@tauri-apps/plugin-autostart";
 import type {
-  ApiFormat,
-  ContextMode,
-  AppProfileRule,
-  AppUpdateInfo,
-  AiModelListPayload,
-  FunASRStatus,
-  HotkeyDiagnostic,
-  InputDeviceListPayload,
-  JevProvider,
-  JevConnection,
-  JevFeatures,
-  LlmReasoningMode,
-  LlmReasoningSupport,
-  GrokBuildOauthDeviceCodeChallenge,
-  GrokBuildOauthStatus,
-  OpenaiAuthMode,
-  OpenaiCodexOauthDeviceCodeChallenge,
-  OpenaiCodexOauthStatus,
-  XaiAuthMode,
-  PersistentHistoryFilter,
-  PersistentHistoryPage,
-  PersistentHistoryRecord,
-  PersistentHistoryStats,
-  PolishStructureLevel,
-  UserProfile,
-  WebSearchProvider,
+  ApiFormat, ContextMode, AppProfileRule, AppUpdateInfo, AiModelListPayload, FunASRStatus, HotkeyDiagnostic,
+  InputDeviceListPayload, JevProvider, JevConnection, JevFeatures, LlmReasoningMode, LlmReasoningSupport,
+  GrokBuildOauthDeviceCodeChallenge, GrokBuildOauthStatus, OpenaiAuthMode, OpenaiCodexOauthDeviceCodeChallenge,
+  OpenaiCodexOauthStatus, XaiAuthMode, PersistentHistoryFilter, PersistentHistoryPage, PersistentHistoryRecord,
+  PersistentHistoryStats, PolishStructureLevel, UserProfile, WebSearchProvider,
 } from "@/types";
 import type { RecordingSnapshot } from "@/types/generated/ipc";
 
@@ -48,16 +23,13 @@ export interface ModelConnectionRequest {
   xaiAuthMode?: XaiAuthMode;
   engine?: string;
 }
-
-export interface ModelConnectionResult {
-  model: string;
-  elapsedMs: number;
-}
-
-export function testModelConnection(request: ModelConnectionRequest): Promise<ModelConnectionResult> {
-  return invokeCommand<ModelConnectionResult>("test_model_connection", { request });
-}
-
+export interface ModelConnectionResult { model: string; elapsedMs: number; }
+export interface AssistantConversationTurn { role: "user" | "assistant"; content: string; }
+export interface ProfileSaveStatus { revision: number; state: "saved" | "saving" | "error"; }
+export interface SelectionOverlayState { version: number; text: string; characterCount: number; }
+export interface AlibabaAsrConfig { region: string; url: string; model: string; models: readonly string[]; }
+export interface AlibabaModelsPayload { warning?: string; models: string[]; source: "live" | "fallback"; }
+export interface ModelsDirUpdateResult { message: string; runtimeWarning: string | null; }
 export type { RecordingOutcomeKind, RecordingSnapshot } from "@/types/generated/ipc";
 
 export class IpcError extends Error {
@@ -74,645 +46,193 @@ export class IpcError extends Error {
 }
 
 function normalizeInvokeError(command: string, err: unknown): Error {
-  if (err instanceof Error) {
-    return err;
-  }
-  if (typeof err === "string" && err.trim()) {
-    return new Error(err);
-  }
+  if (err instanceof Error) return err;
+  if (typeof err === "string" && err.trim()) return new Error(err);
   if (typeof err === "object" && err !== null) {
     const message = Reflect.get(err, "message");
-    const code = Reflect.get(err, "code");
-    const category = Reflect.get(err, "category");
-    const details = Reflect.get(err, "details");
     if (typeof message === "string" && message.trim()) {
+      const code = Reflect.get(err, "code");
+      const category = Reflect.get(err, "category");
       if (typeof code === "string" && code.trim() && typeof category === "string" && category.trim()) {
-        return new IpcError(message, code, category, details);
+        return new IpcError(message, code, category, Reflect.get(err, "details"));
       }
       return new Error(message);
     }
     const error = Reflect.get(err, "error");
-    if (typeof error === "string" && error.trim()) {
-      return new Error(error);
-    }
-    try {
-      return new Error(JSON.stringify(err));
-    } catch {
-
-    }
+    if (typeof error === "string" && error.trim()) return new Error(error);
+    try { return new Error(JSON.stringify(err)); } catch { void 0; }
   }
   return new Error(i18n.t("toast.invokeFailed", { command }));
 }
 
-function invokeCommand<T>(
-  command: string,
-  args?: InvokeArgs
-): Promise<T> {
-  const task = args ? invoke<T>(command, args) : invoke<T>(command);
-  return task.catch((err) => {
-    throw normalizeInvokeError(command, err);
-  });
-}
+const cmd = <T>(command: string, args?: InvokeArgs): Promise<T> =>
+  (args ? invoke<T>(command, args) : invoke<T>(command)).catch((err) => { throw normalizeInvokeError(command, err); });
+const noArg = <T = string>(command: string) => () => cmd<T>(command);
+const opt = (key: string, val: unknown): InvokeArgs | undefined => (val === undefined ? undefined : { [key]: val });
 
-function createNoArgCommand<T = string>(
-  command: string
-): () => Promise<T> {
-  return () => invokeCommand<T>(command);
-}
-
-export const startFunASR = createNoArgCommand<string>("start_funasr");
-export function cancelDictationPolish(sessionId: number): Promise<boolean> {
-  return invokeCommand<boolean>("cancel_dictation_polish", { sessionId });
-}
-export const checkAppUpdate = createNoArgCommand<AppUpdateInfo>("check_app_update");
-
-export function openAppReleasePage(url?: string | null): Promise<string> {
-  return invokeCommand<string>("open_app_release_page", { url: url ?? null });
-}
-
-export const checkFunASRStatus = createNoArgCommand<FunASRStatus>("check_funasr_status");
-export function downloadModels(requestId?: string): Promise<string> {
-  return invokeCommand<string>("download_models", requestId === undefined ? undefined : { requestId });
-}
-export function cancelModelDownload(requestId?: string): Promise<string> {
-  return invokeCommand<string>("cancel_model_download", requestId === undefined ? undefined : { requestId });
-}
-export const restartFunASR = createNoArgCommand<string>("restart_funasr");
-export const getEngine = createNoArgCommand<string>("get_engine");
-
-export function setEngine(engine: string): Promise<string> {
-  return invokeCommand<string>("set_engine", { engine });
-}
-
-export function getGpuIdleSeconds(includeDisabled = false): Promise<number> {
-  return invokeCommand<number>("get_gpu_idle_seconds", includeDisabled ? { includeDisabled } : undefined);
-}
-
-export function setGpuIdleSeconds(seconds: number, timeoutSeconds?: number): Promise<number> {
-  return invokeCommand<number>("set_gpu_idle_seconds", timeoutSeconds === undefined ? { seconds } : { seconds, timeoutSeconds });
-}
-
-export const getAudioProcessingEnabled = createNoArgCommand<boolean>("get_audio_processing_enabled");
-
-export function setAudioProcessingEnabled(enabled: boolean): Promise<boolean> {
-  return invokeCommand<boolean>("set_audio_processing_enabled", { enabled });
-}
-
-export function copyToClipboard(text: string): Promise<string> {
-  return invokeCommand<string>("copy_to_clipboard", { text });
-}
-
-export function pasteText(
-  text: string,
-  method?: "sendInput" | "clipboard"
-): Promise<string> {
-  return invokeCommand<string>("paste_text", { text, method });
-}
-
-export const hideMainWindow = createNoArgCommand<string>("hide_main_window");
-export const hideSubtitleWindow = createNoArgCommand<string>("hide_subtitle_window");
-export const getOpenaiCodexOauthStatus = createNoArgCommand<OpenaiCodexOauthStatus>("get_openai_codex_oauth_status");
-export function loginOpenaiCodexOauth(clientId?: string, newAccount = false): Promise<OpenaiCodexOauthStatus> {
-  return invokeCommand<OpenaiCodexOauthStatus>("login_openai_codex_oauth", { clientId: clientId ?? null, newAccount });
-}
-export function removeChatgptAccount(clientId: string): Promise<OpenaiCodexOauthStatus> {
-  return invokeCommand<OpenaiCodexOauthStatus>("remove_chatgpt_account", { clientId });
-}
-export const startOpenaiCodexOauthDeviceCode = createNoArgCommand<OpenaiCodexOauthDeviceCodeChallenge>("start_openai_codex_oauth_device_code");
-export function completeOpenaiCodexOauthDeviceCode(
-  challenge: OpenaiCodexOauthDeviceCodeChallenge
-): Promise<OpenaiCodexOauthStatus> {
-  return invokeCommand<OpenaiCodexOauthStatus>("complete_openai_codex_oauth_device_code", { challenge });
-}
-export const logoutOpenaiCodexOauth = createNoArgCommand<void>("logout_openai_codex_oauth");
-export const getGrokBuildOauthStatus = createNoArgCommand<GrokBuildOauthStatus>("get_grok_build_oauth_status");
-export const loginGrokBuildOauth = createNoArgCommand<GrokBuildOauthStatus>("login_grok_build_oauth");
-export const startGrokBuildOauthDeviceCode = createNoArgCommand<GrokBuildOauthDeviceCodeChallenge>("start_grok_build_oauth_device_code");
-export function completeGrokBuildOauthDeviceCode(
-  challenge: GrokBuildOauthDeviceCodeChallenge
-): Promise<GrokBuildOauthStatus> {
-  return invokeCommand<GrokBuildOauthStatus>("complete_grok_build_oauth_device_code", { challenge });
-}
-export const logoutGrokBuildOauth = createNoArgCommand<void>("logout_grok_build_oauth");
-
-export function registerCustomHotkey(shortcut: string): Promise<string> {
-  return invokeCommand<string>("register_custom_hotkey", { shortcut });
-}
-
-export const startRecording = createNoArgCommand<number>("start_recording");
-export const stopRecording = createNoArgCommand<void>("stop_recording");
-export const getRecordingSnapshot = createNoArgCommand<RecordingSnapshot | null>("get_recording_snapshot");
-export const testMicrophone = createNoArgCommand<string>("test_microphone");
-export const listInputDevices = createNoArgCommand<InputDeviceListPayload>("list_input_devices");
-export const startMicrophoneLevelMonitor = createNoArgCommand<string>("start_microphone_level_monitor");
-export const stopMicrophoneLevelMonitor = createNoArgCommand<void>("stop_microphone_level_monitor");
-
-export function setInputDevice(name?: string | null): Promise<void> {
-  return invokeCommand<void>("set_input_device", { name: name ?? null });
-}
-
-export function setInputMethodCommand(method: string): Promise<void> {
-  return invokeCommand<void>("set_input_method", { method });
-}
-
-export function setLocalNumberFormatting(enabled: boolean): Promise<void> {
-  return invokeCommand<void>("set_local_number_formatting", { enabled });
-}
-
-export function localNumberModel(download: boolean): Promise<boolean | null> {
-  return invokeCommand<boolean | null>("local_number_model", { download });
-}
-
-export function setSoundEnabled(enabled: boolean): Promise<void> {
-  return invokeCommand<void>("set_sound_enabled", { enabled });
-}
-
-export function setAiPolishConfig(enabled: boolean, apiKey?: string, provider?: string): Promise<void> {
-  return invokeCommand<void>("set_ai_polish_config", {
-    enabled,
-    ...(apiKey === undefined ? {} : { apiKey }),
-    ...(provider === undefined ? {} : { provider }),
-  });
-}
-
-export function getAiPolishApiKey(provider?: string): Promise<string> {
-  return invokeCommand<string>("get_ai_polish_api_key", provider === undefined ? undefined : { provider });
-}
-
-export function saveAiPolishApiKey(apiKey: string, provider?: string): Promise<void> {
-  return invokeCommand<void>("set_ai_polish_api_key", { apiKey, ...(provider === undefined ? {} : { provider }) });
-}
-
-export function setJevProvider(provider: JevProvider): Promise<void> {
-  return invokeCommand<void>("set_jev_provider", { provider });
-}
-
-export function getJevConnection(provider: JevProvider): Promise<JevConnection> {
-  return invokeCommand<JevConnection>("get_jev_connection", { provider });
-}
-
-export function setJevConnection(provider: JevProvider, baseUrl: string, model: string): Promise<void> {
-  return invokeCommand<void>("set_jev_connection", { provider, baseUrl, model });
-}
-
-export function setJevFeatures(features: JevFeatures): Promise<void> {
-  return invokeCommand<void>("set_jev_features", {
-    correctionReview: features.correction_review, polishAudit: features.polish_audit,
-  });
-}
-
-export function setScreenContextMode(mode: ContextMode): Promise<void> {
-  return invokeCommand<void>("set_screen_context_mode", { mode });
-}
-
-export function setPolishMode(mode: ContextMode): Promise<void> {
-  return invokeCommand<void>("set_polish_mode", { mode });
-}
-
-export function setWebSearchMode(mode: ContextMode): Promise<void> {
-  return invokeCommand<void>("set_web_search_mode", { mode });
-}
-
-export function setR2T2Config(context: string, language: string | null): Promise<void> {
-  return invokeCommand<void>("set_r2t2_config", { context, language });
-}
-
-export function getJevApiKey(provider: JevProvider): Promise<string> {
-  return invokeCommand<string>("get_jev_api_key", { provider });
-}
-
-export function setJevApiKey(provider: JevProvider, apiKey: string): Promise<void> {
-  return invokeCommand<void>("set_jev_api_key", { provider, apiKey });
-}
-
-export function listAiModels(
+export const testModelConnection = (request: ModelConnectionRequest) => cmd<ModelConnectionResult>("test_model_connection", { request });
+export const startFunASR = noArg<string>("start_funasr");
+export const cancelDictationPolish = (sessionId: number) => cmd<boolean>("cancel_dictation_polish", { sessionId });
+export const checkAppUpdate = noArg<AppUpdateInfo>("check_app_update");
+export const openAppReleasePage = (url?: string | null) => cmd<string>("open_app_release_page", { url: url ?? null });
+export const checkFunASRStatus = noArg<FunASRStatus>("check_funasr_status");
+export const downloadModels = (requestId?: string) => cmd<string>("download_models", opt("requestId", requestId));
+export const cancelModelDownload = (requestId?: string) => cmd<string>("cancel_model_download", opt("requestId", requestId));
+export const restartFunASR = noArg<string>("restart_funasr");
+export const getEngine = noArg<string>("get_engine");
+export const setEngine = (engine: string) => cmd<string>("set_engine", { engine });
+export const getGpuIdleSeconds = (includeDisabled = false) => cmd<number>("get_gpu_idle_seconds", includeDisabled ? { includeDisabled } : undefined);
+export const setGpuIdleSeconds = (seconds: number, timeoutSeconds?: number) => cmd<number>("set_gpu_idle_seconds", timeoutSeconds === undefined ? { seconds } : { seconds, timeoutSeconds });
+export const getAudioProcessingEnabled = noArg<boolean>("get_audio_processing_enabled");
+export const setAudioProcessingEnabled = (enabled: boolean) => cmd<boolean>("set_audio_processing_enabled", { enabled });
+export const copyToClipboard = (text: string) => cmd<string>("copy_to_clipboard", { text });
+export const pasteText = (text: string, method?: "sendInput" | "clipboard") => cmd<string>("paste_text", { text, method });
+export const hideMainWindow = noArg<string>("hide_main_window");
+export const hideSubtitleWindow = noArg<string>("hide_subtitle_window");
+export const getOpenaiCodexOauthStatus = noArg<OpenaiCodexOauthStatus>("get_openai_codex_oauth_status");
+export const loginOpenaiCodexOauth = (clientId?: string, newAccount = false) => cmd<OpenaiCodexOauthStatus>("login_openai_codex_oauth", { clientId: clientId ?? null, newAccount });
+export const removeChatgptAccount = (clientId: string) => cmd<OpenaiCodexOauthStatus>("remove_chatgpt_account", { clientId });
+export const startOpenaiCodexOauthDeviceCode = noArg<OpenaiCodexOauthDeviceCodeChallenge>("start_openai_codex_oauth_device_code");
+export const completeOpenaiCodexOauthDeviceCode = (challenge: OpenaiCodexOauthDeviceCodeChallenge) => cmd<OpenaiCodexOauthStatus>("complete_openai_codex_oauth_device_code", { challenge });
+export const logoutOpenaiCodexOauth = noArg<void>("logout_openai_codex_oauth");
+export const getGrokBuildOauthStatus = noArg<GrokBuildOauthStatus>("get_grok_build_oauth_status");
+export const loginGrokBuildOauth = noArg<GrokBuildOauthStatus>("login_grok_build_oauth");
+export const startGrokBuildOauthDeviceCode = noArg<GrokBuildOauthDeviceCodeChallenge>("start_grok_build_oauth_device_code");
+export const completeGrokBuildOauthDeviceCode = (challenge: GrokBuildOauthDeviceCodeChallenge) => cmd<GrokBuildOauthStatus>("complete_grok_build_oauth_device_code", { challenge });
+export const logoutGrokBuildOauth = noArg<void>("logout_grok_build_oauth");
+export const registerCustomHotkey = (shortcut: string) => cmd<string>("register_custom_hotkey", { shortcut });
+export const startRecording = noArg<number>("start_recording");
+export const stopRecording = noArg<void>("stop_recording");
+export const getRecordingSnapshot = noArg<RecordingSnapshot | null>("get_recording_snapshot");
+export const testMicrophone = noArg<string>("test_microphone");
+export const listInputDevices = noArg<InputDeviceListPayload>("list_input_devices");
+export const startMicrophoneLevelMonitor = noArg<string>("start_microphone_level_monitor");
+export const stopMicrophoneLevelMonitor = noArg<void>("stop_microphone_level_monitor");
+export const setInputDevice = (name?: string | null) => cmd<void>("set_input_device", { name: name ?? null });
+export const setInputMethodCommand = (method: string) => cmd<void>("set_input_method", { method });
+export const setLocalNumberFormatting = (enabled: boolean) => cmd<void>("set_local_number_formatting", { enabled });
+export const localNumberModel = (download: boolean) => cmd<boolean | null>("local_number_model", { download });
+export const setSoundEnabled = (enabled: boolean) => cmd<void>("set_sound_enabled", { enabled });
+export const setAiPolishConfig = (enabled: boolean, apiKey?: string, provider?: string) => cmd<void>("set_ai_polish_config", { enabled, ...(apiKey === undefined ? {} : { apiKey }), ...(provider === undefined ? {} : { provider }) });
+export const getAiPolishApiKey = (provider?: string) => cmd<string>("get_ai_polish_api_key", opt("provider", provider));
+export const saveAiPolishApiKey = (apiKey: string, provider?: string) => cmd<void>("set_ai_polish_api_key", { apiKey, ...(provider === undefined ? {} : { provider }) });
+export const setJevProvider = (provider: JevProvider) => cmd<void>("set_jev_provider", { provider });
+export const getJevConnection = (provider: JevProvider) => cmd<JevConnection>("get_jev_connection", { provider });
+export const setJevConnection = (provider: JevProvider, baseUrl: string, model: string) => cmd<void>("set_jev_connection", { provider, baseUrl, model });
+export const setJevFeatures = (features: JevFeatures) => cmd<void>("set_jev_features", { correctionReview: features.correction_review, polishAudit: features.polish_audit });
+export const setScreenContextMode = (mode: ContextMode) => cmd<void>("set_screen_context_mode", { mode });
+export const setPolishMode = (mode: ContextMode) => cmd<void>("set_polish_mode", { mode });
+export const setWebSearchMode = (mode: ContextMode) => cmd<void>("set_web_search_mode", { mode });
+export const setR2T2Config = (context: string, language: string | null) => cmd<void>("set_r2t2_config", { context, language });
+export const getJevApiKey = (provider: JevProvider) => cmd<string>("get_jev_api_key", { provider });
+export const setJevApiKey = (provider: JevProvider, apiKey: string) => cmd<void>("set_jev_api_key", { provider, apiKey });
+export const listAiModels = (
   provider: string,
   baseUrl: string | undefined,
   apiKey: string,
   forceRefresh = false,
   openaiAuthMode?: OpenaiAuthMode,
   xaiAuthMode?: XaiAuthMode,
-): Promise<AiModelListPayload> {
-  return invokeCommand<AiModelListPayload>("list_ai_models", {
-    provider,
-    baseUrl: baseUrl ?? null,
-    apiKey,
-    forceRefresh,
-    openaiAuthMode: openaiAuthMode ?? null,
-    xaiAuthMode: xaiAuthMode ?? null,
-  });
-}
-
-export interface AssistantConversationTurn {
-  role: "user" | "assistant";
-  content: string;
-}
-
-
-export const getUserProfile = createNoArgCommand<UserProfile>("get_user_profile");
-export interface ProfileSaveStatus {
-  revision: number;
-  state: "saved" | "saving" | "error";
-}
-export const getProfileSaveStatus = createNoArgCommand<ProfileSaveStatus>("get_profile_save_status");
-export const retryProfileSave = createNoArgCommand<void>("retry_profile_save");
-
-export function setAutostartMinimized(enabled: boolean): Promise<void> {
-  return invokeCommand<void>("set_autostart_minimized", { enabled });
-}
-
-export function setHistorySettings(
-  enabled: boolean,
-  saveAudio: boolean,
-  retentionDays: number,
-): Promise<void> {
-  return invokeCommand<void>("set_history_settings", { enabled, saveAudio, retentionDays });
-}
-
-export function setAppProfileRules(rules: AppProfileRule[]): Promise<void> {
-  return invokeCommand<void>("set_app_profile_rules", { rules });
-}
-
-export function listTranscriptionHistory(
-  filter: PersistentHistoryFilter,
-): Promise<PersistentHistoryPage> {
-  return invokeCommand<PersistentHistoryPage>("list_transcription_history", { filter });
-}
-
-export const getTranscriptionHistoryStats = createNoArgCommand<PersistentHistoryStats>(
-  "get_transcription_history_stats",
-);
-
-export function deleteTranscriptionHistory(id: number): Promise<boolean> {
-  return invokeCommand<boolean>("delete_transcription_history", { id });
-}
-
-export function exportTranscriptionHistory(format: "json" | "markdown"): Promise<string | null> {
-  return invokeCommand<string | null>("export_transcription_history", { format });
-}
-
-export function reprocessTranscriptionHistory(
-  id: number,
-  kind: "polish" | "asr",
-): Promise<PersistentHistoryRecord> {
-  return invokeCommand<PersistentHistoryRecord>("reprocess_transcription_history", { id, kind });
-}
-
-export function addHotWord(text: string, weight: number): Promise<void> {
-  return invokeCommand<void>("add_hot_word", { text, weight });
-}
-
-export function removeHotWord(text: string): Promise<void> {
-  return invokeCommand<void>("remove_hot_word", { text });
-}
-
+) => cmd<AiModelListPayload>("list_ai_models", {
+  provider, baseUrl: baseUrl ?? null, apiKey, forceRefresh,
+  openaiAuthMode: openaiAuthMode ?? null, xaiAuthMode: xaiAuthMode ?? null,
+});
+export const getUserProfile = noArg<UserProfile>("get_user_profile");
+export const getProfileSaveStatus = noArg<ProfileSaveStatus>("get_profile_save_status");
+export const retryProfileSave = noArg<void>("retry_profile_save");
+export const setAutostartMinimized = (enabled: boolean) => cmd<void>("set_autostart_minimized", { enabled });
+export const setHistorySettings = (enabled: boolean, saveAudio: boolean, retentionDays: number) => cmd<void>("set_history_settings", { enabled, saveAudio, retentionDays });
+export const setAppProfileRules = (rules: AppProfileRule[]) => cmd<void>("set_app_profile_rules", { rules });
+export const listTranscriptionHistory = (filter: PersistentHistoryFilter) => cmd<PersistentHistoryPage>("list_transcription_history", { filter });
+export const getTranscriptionHistoryStats = noArg<PersistentHistoryStats>("get_transcription_history_stats");
+export const deleteTranscriptionHistory = (id: number) => cmd<boolean>("delete_transcription_history", { id });
+export const exportTranscriptionHistory = (format: "json" | "markdown") => cmd<string | null>("export_transcription_history", { format });
+export const reprocessTranscriptionHistory = (id: number, kind: "polish" | "asr") => cmd<PersistentHistoryRecord>("reprocess_transcription_history", { id, kind });
+export const addHotWord = (text: string, weight: number) => cmd<void>("add_hot_word", { text, weight });
+export const removeHotWord = (text: string) => cmd<void>("remove_hot_word", { text });
 export function setLlmProviderConfig(
-  active: string,
-  customBaseUrl?: string,
-  customModel?: string,
-  polishReasoningMode?: LlmReasoningMode,
-  assistantReasoningMode?: LlmReasoningMode,
-  assistantUseSeparateModel?: boolean,
-  assistantModel?: string,
-  assistantProvider?: string | null,
-  openaiAuthMode?: OpenaiAuthMode | null,
-  xaiAuthMode?: XaiAuthMode | null,
+  active: string, customBaseUrl?: string, customModel?: string, polishReasoningMode?: LlmReasoningMode,
+  assistantReasoningMode?: LlmReasoningMode, assistantUseSeparateModel?: boolean, assistantModel?: string,
+  assistantProvider?: string | null, openaiAuthMode?: OpenaiAuthMode | null, xaiAuthMode?: XaiAuthMode | null,
 ): Promise<void> {
   const args: InvokeArgs = {
-    active,
-    customBaseUrl: customBaseUrl ?? null,
-    customModel: customModel ?? null,
-    polishReasoningMode: polishReasoningMode ?? null,
-    assistantReasoningMode: assistantReasoningMode ?? null,
-    assistantUseSeparateModel: assistantUseSeparateModel ?? null,
-    assistantModel: assistantModel ?? null,
-    openaiAuthMode: openaiAuthMode ?? null,
-    xaiAuthMode: xaiAuthMode ?? null,
+    active, customBaseUrl: customBaseUrl ?? null, customModel: customModel ?? null,
+    polishReasoningMode: polishReasoningMode ?? null, assistantReasoningMode: assistantReasoningMode ?? null,
+    assistantUseSeparateModel: assistantUseSeparateModel ?? null, assistantModel: assistantModel ?? null,
+    openaiAuthMode: openaiAuthMode ?? null, xaiAuthMode: xaiAuthMode ?? null,
   };
-  if (assistantProvider !== undefined) {
-    args.assistantProvider = assistantProvider;
-    args.assistantProviderSet = true;
-  }
-  return invokeCommand<void>("set_llm_provider_config", args);
+  if (assistantProvider !== undefined) { args.assistantProvider = assistantProvider; args.assistantProviderSet = true; }
+  return cmd<void>("set_llm_provider_config", args);
 }
-
-export function setScreenVisionConfig(
-  enabled: boolean,
-  provider: string,
-  model: string,
-): Promise<void> {
-  return invokeCommand<void>("set_screen_vision_config", {
-    enabled,
-    provider,
-    model,
-  });
-}
-
-export function getScreenVisionApiKey(provider: string): Promise<string> {
-  return invokeCommand<string>("get_screen_vision_api_key", { provider });
-}
-
-export function setScreenVisionApiKey(provider: string, apiKey: string): Promise<void> {
-  return invokeCommand<void>("set_screen_vision_api_key", { provider, apiKey });
-}
-
-export function setAssistantApiKey(apiKey: string, provider?: string): Promise<void> {
-  return invokeCommand<void>("set_assistant_api_key", { apiKey, provider });
-}
-
-export function getAssistantApiKey(provider?: string): Promise<string> {
-  return invokeCommand<string>("get_assistant_api_key", { provider });
-}
-
-export function getLlmReasoningSupport(
-  provider: string,
-  baseUrl?: string,
-  model?: string,
-  apiFormat?: ApiFormat,
-  reasoningMode?: LlmReasoningMode,
-): Promise<LlmReasoningSupport> {
-  return invokeCommand<LlmReasoningSupport>("get_llm_reasoning_support", {
-    provider,
-    baseUrl: baseUrl ?? null,
-    model: model ?? null,
-    apiFormat: apiFormat ?? null,
-    reasoningMode: reasoningMode ?? null,
-  });
-}
-
-export const exportUserProfile = createNoArgCommand<string | null>("export_user_profile");
-export const getHotkeyDiagnostic = createNoArgCommand<HotkeyDiagnostic>("get_hotkey_diagnostic");
-
-export function importUserProfile(jsonData: string): Promise<void> {
-  return invokeCommand<void>("import_user_profile", { jsonData });
-}
-
-export function submitUserCorrection(original: string, corrected: string, rawOriginal?: string | null): Promise<void> {
-  return invokeCommand<void>("submit_user_correction", {
-    original,
-    corrected,
-    rawOriginal: rawOriginal ?? null,
-  });
-}
-
-export function setRecordingMode(toggle: boolean): Promise<void> {
-  return invokeCommand<void>("set_recording_mode", { toggle });
-}
-
-
-export function setTranslationTarget(target: string | null): Promise<boolean> {
-  return invokeCommand<boolean>("set_translation_target", { target });
-}
-
-export function setTranslationHotkey(shortcut: string | null): Promise<void> {
-  return invokeCommand<void>("set_translation_hotkey", { shortcut });
-}
-
-export function setCustomPrompt(prompt: string | null): Promise<void> {
-  return invokeCommand<void>("set_custom_prompt", { prompt });
-}
-
-export function setPolishStructureLevel(level: PolishStructureLevel): Promise<void> {
-  return invokeCommand<void>("set_polish_structure_level", { level });
-}
-
-export function setOpenaiFastMode(enabled: boolean): Promise<void> {
-  return invokeCommand<void>("set_openai_fast_mode", { enabled });
-}
-
-export function setAssistantHotkey(shortcut: string | null): Promise<void> {
-  return invokeCommand<void>("set_assistant_hotkey", { shortcut });
-}
-
-export function setAssistantSystemPrompt(prompt: string | null): Promise<void> {
-  return invokeCommand<void>("set_assistant_system_prompt", { prompt });
-}
-
-export function setSelectionAssistantConfig(params: {
-  enabled: boolean;
-  autoScreenshot: boolean;
-  screenshotRouting: boolean;
-  customPrompt: string | null;
-  translationTarget: string;
-  excludedApps: string[];
-  useSeparateModel: boolean;
-  provider?: string | null;
-  model?: string | null;
-  reasoningMode: LlmReasoningMode;
-}): Promise<void> {
-  return invokeCommand<void>("set_selection_assistant_config", params);
-}
-
-export function setSelectionApiKey(provider: string, apiKey: string): Promise<void> {
-  return invokeCommand<void>("set_selection_api_key", { provider, apiKey });
-}
-
-export function getSelectionApiKey(provider: string): Promise<string> {
-  return invokeCommand<string>("get_selection_api_key", { provider });
-}
-
-export function resizeSelectionWindow(expanded: boolean): Promise<void> {
-  return invokeCommand<void>("resize_selection_window", { expanded });
-}
-
-export function hideSelectionAssistant(): Promise<void> {
-  return invokeCommand<void>("hide_selection_assistant", {});
-}
-
-export function startSelectionWindowDrag(): Promise<void> {
-  return invokeCommand<void>("start_selection_window_drag", {});
-}
-
-export interface SelectionOverlayState {
-  version: number;
-  text: string;
-  characterCount: number;
-}
-
-export function getSelectionOverlayState(): Promise<SelectionOverlayState | null> {
-  return invokeCommand<SelectionOverlayState | null>("get_selection_overlay_state", {});
-}
-
-export function copySelection(text: string): Promise<void> {
-  return invokeCommand<void>("copy_selection", { text });
-}
-
-export function replaceSelection(params: {
-  replacementText: string;
-  sourceText: string;
-  version: number;
-}): Promise<void> {
-  return invokeCommand<void>("replace_selection", params);
-}
-
-export function searchSelection(text: string): Promise<void> {
-  return invokeCommand<void>("search_selection", { text });
-}
-
-export function runSelectionAction(
-  action: "translate" | "explain" | "optimize",
-  text: string,
-  requestId: number,
-): Promise<string> {
-  return invokeCommand<string>("run_selection_action", { action, text, requestId });
-}
-
-export function cancelSelectionAction(): Promise<boolean> {
-  return invokeCommand<boolean>("cancel_selection_action", {});
-}
-
-export function continueAssistantConversation(params: {
-  sessionId: number;
-  initialRequest: string;
-  initialResponse: string;
-  history: AssistantConversationTurn[];
-  message: string;
-}): Promise<string> {
-  return invokeCommand<string>("continue_assistant_conversation", params);
-}
-
-export function cancelAssistantConversation(): Promise<boolean> {
-  return invokeCommand<boolean>("cancel_assistant_conversation");
-}
-
-export function retryAssistantRequest(params: {
-  sessionId: number;
-  request: string;
-}): Promise<string> {
-  return invokeCommand<string>("retry_assistant_request", params);
-}
-
-export function openAssistantSource(url: string): Promise<string> {
-  return invokeCommand<string>("open_assistant_source", { url });
-}
-
-export function setWebSearchConfig(
-  enabled: boolean,
-  provider: WebSearchProvider,
-  maxResults?: number,
-): Promise<void> {
-  return invokeCommand<void>("set_web_search_config", {
-    enabled,
-    provider,
-    maxResults: maxResults ?? null,
-  });
-}
-
-export function setWebSearchApiKey(provider: WebSearchProvider, apiKey: string): Promise<void> {
-  return invokeCommand<void>("set_web_search_api_key", { provider, apiKey });
-}
-
-export function getWebSearchApiKey(provider: WebSearchProvider): Promise<string> {
-  return invokeCommand<string>("get_web_search_api_key", { provider });
-}
-
-export function addCustomProvider(
-  name: string,
-  baseUrl: string,
-  model: string,
-  apiFormat: "openai_compat" | "anthropic",
-): Promise<string> {
-  return invokeCommand<string>("add_custom_provider", { name, baseUrl, model, apiFormat });
-}
-
-export function removeCustomProvider(id: string): Promise<void> {
-  return invokeCommand<void>("remove_custom_provider", { id });
-}
-
-export function removeCorrection(original: string, corrected: string): Promise<void> {
-  return invokeCommand<void>("remove_correction", { original, corrected });
-}
-
-export function validateCorrections(): Promise<number> {
-  return invokeCommand<number>("validate_corrections");
-}
-
+export const setScreenVisionConfig = (enabled: boolean, provider: string, model: string) => cmd<void>("set_screen_vision_config", { enabled, provider, model });
+export const getScreenVisionApiKey = (provider: string) => cmd<string>("get_screen_vision_api_key", { provider });
+export const setScreenVisionApiKey = (provider: string, apiKey: string) => cmd<void>("set_screen_vision_api_key", { provider, apiKey });
+export const setAssistantApiKey = (apiKey: string, provider?: string) => cmd<void>("set_assistant_api_key", { apiKey, provider });
+export const getAssistantApiKey = (provider?: string) => cmd<string>("get_assistant_api_key", { provider });
+export const getLlmReasoningSupport = (
+  provider: string, baseUrl?: string, model?: string, apiFormat?: ApiFormat, reasoningMode?: LlmReasoningMode,
+) => cmd<LlmReasoningSupport>("get_llm_reasoning_support", {
+  provider, baseUrl: baseUrl ?? null, model: model ?? null, apiFormat: apiFormat ?? null, reasoningMode: reasoningMode ?? null,
+});
+export const exportUserProfile = noArg<string | null>("export_user_profile");
+export const getHotkeyDiagnostic = noArg<HotkeyDiagnostic>("get_hotkey_diagnostic");
+export const importUserProfile = (jsonData: string) => cmd<void>("import_user_profile", { jsonData });
+export const submitUserCorrection = (original: string, corrected: string, rawOriginal?: string | null) => cmd<void>("submit_user_correction", { original, corrected, rawOriginal: rawOriginal ?? null });
+export const setRecordingMode = (toggle: boolean) => cmd<void>("set_recording_mode", { toggle });
+export const setTranslationTarget = (target: string | null) => cmd<boolean>("set_translation_target", { target });
+export const setTranslationHotkey = (shortcut: string | null) => cmd<void>("set_translation_hotkey", { shortcut });
+export const setCustomPrompt = (prompt: string | null) => cmd<void>("set_custom_prompt", { prompt });
+export const setPolishStructureLevel = (level: PolishStructureLevel) => cmd<void>("set_polish_structure_level", { level });
+export const setOpenaiFastMode = (enabled: boolean) => cmd<void>("set_openai_fast_mode", { enabled });
+export const setAssistantHotkey = (shortcut: string | null) => cmd<void>("set_assistant_hotkey", { shortcut });
+export const setAssistantSystemPrompt = (prompt: string | null) => cmd<void>("set_assistant_system_prompt", { prompt });
+export const setSelectionAssistantConfig = (params: {
+  enabled: boolean; autoScreenshot: boolean; screenshotRouting: boolean; customPrompt: string | null;
+  translationTarget: string; excludedApps: string[]; useSeparateModel: boolean;
+  provider?: string | null; model?: string | null; reasoningMode: LlmReasoningMode;
+}) => cmd<void>("set_selection_assistant_config", params);
+export const setSelectionApiKey = (provider: string, apiKey: string) => cmd<void>("set_selection_api_key", { provider, apiKey });
+export const getSelectionApiKey = (provider: string) => cmd<string>("get_selection_api_key", { provider });
+export const resizeSelectionWindow = (expanded: boolean) => cmd<void>("resize_selection_window", { expanded });
+export const hideSelectionAssistant = () => cmd<void>("hide_selection_assistant", {});
+export const startSelectionWindowDrag = () => cmd<void>("start_selection_window_drag", {});
+export const getSelectionOverlayState = () => cmd<SelectionOverlayState | null>("get_selection_overlay_state", {});
+export const copySelection = (text: string) => cmd<void>("copy_selection", { text });
+export const replaceSelection = (params: { replacementText: string; sourceText: string; version: number }) => cmd<void>("replace_selection", params);
+export const searchSelection = (text: string) => cmd<void>("search_selection", { text });
+export const runSelectionAction = (action: "translate" | "explain" | "optimize", text: string, requestId: number) => cmd<string>("run_selection_action", { action, text, requestId });
+export const cancelSelectionAction = () => cmd<boolean>("cancel_selection_action", {});
+export const continueAssistantConversation = (params: {
+  sessionId: number; initialRequest: string; initialResponse: string; history: AssistantConversationTurn[]; message: string;
+}) => cmd<string>("continue_assistant_conversation", params);
+export const cancelAssistantConversation = noArg<boolean>("cancel_assistant_conversation");
+export const retryAssistantRequest = (params: { sessionId: number; request: string }) => cmd<string>("retry_assistant_request", params);
+export const openAssistantSource = (url: string) => cmd<string>("open_assistant_source", { url });
+export const setWebSearchConfig = (enabled: boolean, provider: WebSearchProvider, maxResults?: number) => cmd<void>("set_web_search_config", { enabled, provider, maxResults: maxResults ?? null });
+export const setWebSearchApiKey = (provider: WebSearchProvider, apiKey: string) => cmd<void>("set_web_search_api_key", { provider, apiKey });
+export const getWebSearchApiKey = (provider: WebSearchProvider) => cmd<string>("get_web_search_api_key", { provider });
+export const addCustomProvider = (name: string, baseUrl: string, model: string, apiFormat: "openai_compat" | "anthropic") => cmd<string>("add_custom_provider", { name, baseUrl, model, apiFormat });
+export const removeCustomProvider = (id: string) => cmd<void>("remove_custom_provider", { id });
+export const removeCorrection = (original: string, corrected: string) => cmd<void>("remove_correction", { original, corrected });
+export const validateCorrections = noArg<number>("validate_corrections");
 export function setCorrectionValidationConfig(params: {
-  enabled: boolean;
-  useSeparateModel?: boolean;
-  provider?: string | null;
-  model?: string | null;
+  enabled: boolean; useSeparateModel?: boolean; provider?: string | null; model?: string | null;
 }): Promise<void> {
-  const args: InvokeArgs = {
-    enabled: params.enabled,
-  };
-  if (params.useSeparateModel !== undefined) {
-    args.useSeparateModel = params.useSeparateModel;
-  }
-  if (params.provider !== undefined) {
-    args.provider = params.provider;
-    args.providerSet = true;
-  }
-  if (params.model !== undefined) {
-    args.model = params.model;
-    args.modelSet = true;
-  }
-  return invokeCommand<void>("set_correction_validation_config", args);
+  const args: InvokeArgs = { enabled: params.enabled };
+  if (params.useSeparateModel !== undefined) args.useSeparateModel = params.useSeparateModel;
+  if (params.provider !== undefined) { args.provider = params.provider; args.providerSet = true; }
+  if (params.model !== undefined) { args.model = params.model; args.modelSet = true; }
+  return cmd<void>("set_correction_validation_config", args);
 }
-
-
-
-
-
-export function setOnlineAsrApiKey(apiKey: string, keyringUser?: string): Promise<void> {
-  return invokeCommand<void>("set_online_asr_api_key", {
-    apiKey,
-    keyringUser: keyringUser ?? null,
-  });
-}
-
-export function getOnlineAsrApiKey(): Promise<string> {
-  return invokeCommand<string>("get_online_asr_api_key");
-}
-
-export function getOnlineAsrEndpoint(): Promise<{ region: string; url: string }> {
-  return invokeCommand<{ region: string; url: string }>("get_online_asr_endpoint");
-}
-
-export function setOnlineAsrEndpoint(region: string): Promise<{ region: string; url: string }> {
-  return invokeCommand<{ region: string; url: string }>("set_online_asr_endpoint", { region });
-}
-
-export interface AlibabaAsrConfig {
-  region: string;
-  url: string;
-  model: string;
-  models: readonly string[];
-}
-
-export function getAlibabaAsrConfig(): Promise<AlibabaAsrConfig> {
-  return invokeCommand<AlibabaAsrConfig>("get_alibaba_asr_config");
-}
-
-export function setAlibabaAsrModel(model: string): Promise<{ model: string }> {
-  return invokeCommand<{ model: string }>("set_alibaba_asr_model", { model });
-}
-
-export interface AlibabaModelsPayload {
-  warning?: string;
-  models: string[];
-  source: "live" | "fallback";
-}
-
-export function listAlibabaAsrModels(): Promise<AlibabaModelsPayload> {
-  return invokeCommand<AlibabaModelsPayload>("list_alibaba_asr_models");
-}
-
-export function getModelsDir(): Promise<{ path: string; is_custom: boolean }> {
-  return invokeCommand<{ path: string; is_custom: boolean }>("get_models_dir");
-}
-
-export function pickFolder(): Promise<string | null> {
-  return invokeCommand<string | null>("pick_folder");
-}
-
-export interface ModelsDirUpdateResult {
-  message: string;
-  runtimeWarning: string | null;
-}
-
-export function setModelsDir(path: string | null, migrate: boolean): Promise<ModelsDirUpdateResult> {
-  return invokeCommand<ModelsDirUpdateResult>("set_models_dir", { path, migrate });
-}
+export const setOnlineAsrApiKey = (apiKey: string, keyringUser?: string) => cmd<void>("set_online_asr_api_key", { apiKey, keyringUser: keyringUser ?? null });
+export const getOnlineAsrApiKey = noArg<string>("get_online_asr_api_key");
+export const getOnlineAsrEndpoint = noArg<{ region: string; url: string }>("get_online_asr_endpoint");
+export const setOnlineAsrEndpoint = (region: string) => cmd<{ region: string; url: string }>("set_online_asr_endpoint", { region });
+export const getAlibabaAsrConfig = noArg<AlibabaAsrConfig>("get_alibaba_asr_config");
+export const setAlibabaAsrModel = (model: string) => cmd<{ model: string }>("set_alibaba_asr_model", { model });
+export const listAlibabaAsrModels = noArg<AlibabaModelsPayload>("list_alibaba_asr_models");
+export const getModelsDir = noArg<{ path: string; is_custom: boolean }>("get_models_dir");
+export const pickFolder = noArg<string | null>("pick_folder");
+export const setModelsDir = (path: string | null, migrate: boolean) => cmd<ModelsDirUpdateResult>("set_models_dir", { path, migrate });
 
 export { enableAutostart, disableAutostart, isAutostartEnabled };

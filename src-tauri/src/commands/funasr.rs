@@ -229,6 +229,24 @@ fn online_status_payload(engine: &str, has_key: bool) -> serde_json::Value {
     })
 }
 
+pub(crate) fn sync_online_engine_status(
+    app_handle: &tauri::AppHandle,
+    state: &AppState,
+    engine: &str,
+    reload_key: bool,
+) -> bool {
+    if !paths::is_online_engine(engine) {
+        return false;
+    }
+    if reload_key {
+        reload_online_asr_key(app_handle, state);
+    }
+    let has_key = !state.read_online_asr_api_key().is_empty();
+    state.set_funasr_ready(has_key);
+    let _ = app_handle.emit("funasr-status", online_status_payload(engine, has_key));
+    has_key
+}
+
 #[tauri::command]
 pub async fn set_engine(
     app_handle: tauri::AppHandle,
@@ -260,18 +278,10 @@ pub async fn set_engine(
     paths::write_engine_config(&engine)
         .map_err(|e| AppError::Other(format!("写入引擎配置失败: {}", e)))?;
     state.engine.block_funasr_starting();
-    let switch_result: Result<(), AppError> = async {
-        funasr_service::stop_server(state.inner()).await?;
-
-        if paths::is_online_engine(&engine) {
-            reload_online_asr_key(&app_handle, state.inner());
-            let has_key = !state.read_online_asr_api_key().is_empty();
-            state.set_funasr_ready(has_key);
-            let _ = app_handle.emit("funasr-status", online_status_payload(&engine, has_key));
-        }
-        Ok(())
+    let switch_result = funasr_service::stop_server(state.inner()).await;
+    if switch_result.is_ok() {
+        sync_online_engine_status(&app_handle, state.inner(), &engine, true);
     }
-    .await;
     state.engine.unblock_funasr_starting();
     switch_result?;
 
@@ -343,7 +353,7 @@ pub async fn set_online_asr_api_key(
     keyring_user: Option<String>,
 ) -> Result<(), AppError> {
     let active_user = active_online_keyring_user();
-    let target_user: &str = match keyring_user.as_deref() {
+    let target_user = match keyring_user.as_deref() {
         Some(user) if VALID_ONLINE_KEYRING_USERS.contains(&user) => user,
         _ => active_user,
     };
@@ -351,18 +361,15 @@ pub async fn set_online_asr_api_key(
     let _lifecycle_guard = state.engine.funasr_lifecycle_op.lock().await;
     llm_provider::save_or_delete_api_key(&app_handle, target_user, &api_key)
         .map_err(AppError::Other)?;
-    let current_active_user = active_online_keyring_user();
-
-    if target_user == current_active_user {
+    if target_user == active_online_keyring_user() {
         state.set_online_asr_api_key(&api_key);
-        let engine = paths::read_engine_config();
-        if paths::is_online_engine(&engine) {
-            let has_key = !api_key.is_empty();
-            state.set_funasr_ready(has_key);
-            let _ = app_handle.emit("funasr-status", online_status_payload(&engine, has_key));
-        }
+        sync_online_engine_status(
+            &app_handle,
+            state.inner(),
+            &paths::read_engine_config(),
+            false,
+        );
     }
-
     Ok(())
 }
 
@@ -394,19 +401,13 @@ pub async fn set_online_asr_endpoint(
     let _lifecycle_guard = state.engine.funasr_lifecycle_op.lock().await;
     paths::write_online_asr_endpoint(&region)
         .map_err(|e| AppError::Other(format!("写入端点配置失败: {}", e)))?;
-
-    let engine = paths::read_engine_config();
-    if paths::is_online_engine(&engine) {
-        reload_online_asr_key(&app_handle, state.inner());
-        let has_key = !state.read_online_asr_api_key().is_empty();
-        state.set_funasr_ready(has_key);
-        let _ = app_handle.emit("funasr-status", online_status_payload(&engine, has_key));
-    }
-
-    Ok(serde_json::json!({
-        "region": paths::read_online_asr_region(),
-        "url": paths::read_online_asr_endpoint(),
-    }))
+    sync_online_engine_status(
+        &app_handle,
+        state.inner(),
+        &paths::read_engine_config(),
+        true,
+    );
+    get_online_asr_endpoint().await
 }
 
 #[tauri::command]

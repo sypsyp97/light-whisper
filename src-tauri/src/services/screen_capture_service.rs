@@ -43,28 +43,21 @@ pub async fn capture_full_screen_context_async() -> Result<Vec<CapturedScreen>, 
 
 #[cfg(target_os = "windows")]
 pub fn capture_full_screen_context() -> Result<Vec<CapturedScreen>, String> {
-    capture_full_screen_context_with_options(ScreenCaptureOptions::default())
+    let monitors = xcap::Monitor::all().map_err(|e| format!("读取屏幕列表失败: {e}"))?;
+    capture_monitors_with_options(monitors, ScreenCaptureOptions::default())
 }
 
 #[cfg(target_os = "windows")]
 pub fn capture_screen_context_at_point(x: i32, y: i32) -> Result<Vec<CapturedScreen>, String> {
-    let monitor = xcap::Monitor::from_point(x, y)
-        .map_err(|error| format!("读取划词所在屏幕失败: {error}"))?;
+    let monitor =
+        xcap::Monitor::from_point(x, y).map_err(|e| format!("读取划词所在屏幕失败: {e}"))?;
     capture_monitors_with_options(
         vec![monitor],
         ScreenCaptureOptions {
             max_images: 1,
-            ..ScreenCaptureOptions::default()
+            ..Default::default()
         },
     )
-}
-
-#[cfg(target_os = "windows")]
-fn capture_full_screen_context_with_options(
-    options: ScreenCaptureOptions,
-) -> Result<Vec<CapturedScreen>, String> {
-    let monitors = xcap::Monitor::all().map_err(|e| format!("读取屏幕列表失败: {e}"))?;
-    capture_monitors_with_options(monitors, options)
 }
 
 #[cfg(target_os = "windows")]
@@ -72,46 +65,34 @@ fn capture_monitors_with_options(
     monitors: Vec<xcap::Monitor>,
     options: ScreenCaptureOptions,
 ) -> Result<Vec<CapturedScreen>, String> {
-    use std::io::Cursor;
-
     use base64::Engine;
-    use image::codecs::jpeg::JpegEncoder;
-    use image::imageops::FilterType;
-    use image::DynamicImage;
-    if monitors.is_empty() {
-        return Ok(Vec::new());
-    }
-
+    use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage};
     let mut captured = Vec::with_capacity(monitors.len().min(options.max_images));
     let mut total_base64_bytes = 0usize;
-
     for (index, monitor) in monitors.into_iter().take(options.max_images).enumerate() {
-        let friendly_name = monitor
+        let name = monitor
             .friendly_name()
             .ok()
-            .filter(|value| !value.trim().is_empty())
+            .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| format!("显示器 {}", index + 1));
-        let image = monitor
-            .capture_image()
-            .map_err(|e| format!("截取{friendly_name}失败: {e}"))?;
-
-        let dynamic = DynamicImage::ImageRgba8(image);
+        let dynamic = DynamicImage::ImageRgba8(
+            monitor
+                .capture_image()
+                .map_err(|e| format!("截取{name}失败: {e}"))?,
+        );
         let resized = if dynamic.width().max(dynamic.height()) > options.max_edge {
             dynamic.resize(options.max_edge, options.max_edge, FilterType::Triangle)
         } else {
             dynamic
         };
-
         let mut bytes = Vec::new();
-        JpegEncoder::new_with_quality(Cursor::new(&mut bytes), options.jpeg_quality)
+        JpegEncoder::new_with_quality(std::io::Cursor::new(&mut bytes), options.jpeg_quality)
             .encode_image(&resized)
-            .map_err(|e| format!("编码{friendly_name}截图失败: {e}"))?;
-
+            .map_err(|e| format!("编码{name}截图失败: {e}"))?;
         let data_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
         if captured.is_empty() && data_base64.len() > options.max_total_base64_bytes {
             return Err(format!(
-                "{}截图超过上下文预算：{} > {} bytes",
-                friendly_name,
+                "{name}截图超过上下文预算：{} > {} bytes",
                 data_base64.len(),
                 options.max_total_base64_bytes
             ));
@@ -125,7 +106,6 @@ fn capture_monitors_with_options(
             data_base64,
         });
     }
-
     Ok(captured)
 }
 
@@ -136,13 +116,6 @@ pub fn capture_full_screen_context() -> Result<Vec<CapturedScreen>, String> {
 
 #[cfg(not(target_os = "windows"))]
 pub fn capture_screen_context_at_point(_x: i32, _y: i32) -> Result<Vec<CapturedScreen>, String> {
-    Ok(Vec::new())
-}
-
-#[cfg(not(target_os = "windows"))]
-fn capture_full_screen_context_with_options(
-    _options: ScreenCaptureOptions,
-) -> Result<Vec<CapturedScreen>, String> {
     Ok(Vec::new())
 }
 

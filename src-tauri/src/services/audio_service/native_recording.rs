@@ -26,6 +26,23 @@ pub(super) fn stream_config(
     }
 }
 
+fn caption_payload(
+    recording_id: u64,
+    stable: &str,
+    tentative: &str,
+    interim: bool,
+    language: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "sessionId": recording_id,
+        "text": format!("{stable}{tentative}"),
+        "stableText": stable,
+        "tentativeText": tentative,
+        "interim": interim,
+        "language": language,
+    })
+}
+
 fn next_caption_update(
     previous: &mut Option<(String, String)>,
     update: &NativeStreamUpdate,
@@ -38,14 +55,13 @@ fn next_caption_update(
         return None;
     }
     *previous = Some(next);
-    Some(serde_json::json!({
-        "sessionId": recording_id,
-        "text": format!("{}{}", update.text, update.tentative_text),
-        "stableText": update.text,
-        "tentativeText": update.tentative_text,
-        "interim": !update.is_final,
-        "language": update.language,
-    }))
+    Some(caption_payload(
+        recording_id,
+        &update.text,
+        &update.tentative_text,
+        !update.is_final,
+        update.language.as_deref(),
+    ))
 }
 
 pub struct NativeRecording {
@@ -57,38 +73,38 @@ fn finished_caption_update(
     result: &TranscriptionResult,
     recording_id: u64,
 ) -> Option<serde_json::Value> {
-    if !result.success || result.text.trim().is_empty() {
-        return None;
-    }
-
-    Some(serde_json::json!({
-        "sessionId": recording_id,
-        "text": result.text,
-        "stableText": result.text,
-        "tentativeText": "",
-        "interim": true,
-        "language": result.language,
-    }))
+    (result.success && !result.text.trim().is_empty()).then(|| {
+        caption_payload(
+            recording_id,
+            &result.text,
+            "",
+            true,
+            result.language.as_deref(),
+        )
+    })
 }
 
 impl NativeRecording {
-    pub(crate) async fn finish(mut self) -> Result<TranscriptionResult, AppError> {
+    async fn stop(
+        mut self,
+        cmd: NativeCaptureControl,
+    ) -> Result<Option<TranscriptionResult>, AppError> {
         if let Some(control) = self.control.take() {
-            let _ = control.send(NativeCaptureControl::Finish);
+            let _ = control.send(cmd);
         }
         self.task
             .await
-            .map_err(|_| AppError::Asr("原生 ASR 录音任务异常结束".into()))??
+            .map_err(|_| AppError::Asr("原生 ASR 录音任务异常结束".into()))?
+    }
+
+    pub(crate) async fn finish(self) -> Result<TranscriptionResult, AppError> {
+        self.stop(NativeCaptureControl::Finish)
+            .await?
             .ok_or_else(|| AppError::Asr("原生 ASR 录音已取消".into()))
     }
 
-    pub(crate) async fn cancel(mut self) -> Result<(), AppError> {
-        if let Some(control) = self.control.take() {
-            let _ = control.send(NativeCaptureControl::Cancel);
-        }
-        self.task
-            .await
-            .map_err(|_| AppError::Asr("原生 ASR 录音任务异常结束".into()))??;
+    pub(crate) async fn cancel(self) -> Result<(), AppError> {
+        self.stop(NativeCaptureControl::Cancel).await?;
         Ok(())
     }
 }

@@ -5,19 +5,12 @@ import { Loader2, Mic } from "lucide-react";
 
 const EQ_BAR_COUNT = 5;
 
-interface RecordingButtonProps {
-  isStarting: boolean;
-  isRecording: boolean;
-  isProcessing: boolean;
-  isReady: boolean;
-  onToggle: () => void;
-}
-
 export default function RecordingButton({
   isStarting, isRecording, isProcessing, isReady, onToggle,
-}: RecordingButtonProps) {
+}: {
+  isStarting: boolean; isRecording: boolean; isProcessing: boolean; isReady: boolean; onToggle: () => void;
+}) {
   const { t } = useTranslation();
-  const isActive = isStarting || isRecording;
   const [bars, setBars] = useState<number[]>(Array(EQ_BAR_COUNT).fill(0));
   const latestSession = useRef(0);
 
@@ -28,36 +21,23 @@ export default function RecordingButton({
     void listen<{ sessionId: number; bars: number[] }>("waveform", ({ payload }) => {
       if (disposed || !Number.isSafeInteger(payload.sessionId) || payload.sessionId <= 0 || payload.sessionId < latestSession.current) return;
       latestSession.current = payload.sessionId;
-      setBars(Array.from({ length: EQ_BAR_COUNT }, (_, index) => {
-        const value = payload.bars[Math.round(index * (payload.bars.length - 1) / (EQ_BAR_COUNT - 1))];
-        return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+      setBars(Array.from({ length: EQ_BAR_COUNT }, (_, i) => {
+        const v = payload.bars[Math.round(i * (payload.bars.length - 1) / (EQ_BAR_COUNT - 1))];
+        return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
       }));
-    }).then((dispose) => {
-      if (disposed) dispose();
-      else unlisten = dispose;
-    }).catch(() => undefined);
+    }).then((dispose) => { if (disposed) dispose(); else unlisten = dispose; }).catch(() => undefined);
     return () => { disposed = true; unlisten?.(); };
   }, [isRecording]);
 
   const isIdle = !isStarting && !isRecording && !isProcessing;
-  const label = isStarting
-    ? t("recording.cancelStart")
-    : isRecording
-      ? t("recording.stop")
-      : isProcessing
-        ? t("recording.processing")
-        : t("recording.start");
+  const label = t(isStarting ? "recording.cancelStart" : isRecording ? "recording.stop" : isProcessing ? "recording.processing" : "recording.start");
 
   return (
     <div className="record-btn-wrapper">
       {isRecording && <span className="recording-pulse-ring" aria-hidden="true" />}
       <button
-        className="record-btn"
-        aria-label={label}
-        aria-pressed={isActive}
-        disabled={!isReady || isProcessing}
-        onClick={onToggle}
-        title={label}
+        className="record-btn" aria-label={label} aria-pressed={isStarting || isRecording}
+        disabled={!isReady || isProcessing} onClick={onToggle} title={label}
         style={{
           border: "1px solid",
           borderColor: isRecording ? "transparent" : "var(--color-border)",
@@ -70,9 +50,7 @@ export default function RecordingButton({
       >
         <span className="record-icon" data-visible={isRecording} aria-hidden="true">
           <span className="eq-bar-container">
-            {bars.map((level, i) => (
-              <span key={i} className="eq-bar" style={{ transform: `scaleY(${Math.max(0.12, level)})` }} />
-            ))}
+            {bars.map((level, i) => <span key={i} className="eq-bar" style={{ transform: `scaleY(${Math.max(0.12, level)})` }} />)}
           </span>
         </span>
         <span className="record-icon" data-visible={isIdle && isReady} aria-hidden="true"><Mic size={18} /></span>

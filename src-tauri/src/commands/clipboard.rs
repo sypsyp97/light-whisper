@@ -30,6 +30,16 @@ fn make_key_input(vk: u16, scan: u16, flags: u32) -> INPUT {
 }
 
 #[cfg(target_os = "windows")]
+fn ctrl_chord(vk: u16) -> [INPUT; 4] {
+    [
+        make_key_input(0x11, 0, 0),
+        make_key_input(vk, 0, 0),
+        make_key_input(vk, 0, KEYEVENTF_KEYUP),
+        make_key_input(0x11, 0, KEYEVENTF_KEYUP),
+    ]
+}
+
+#[cfg(target_os = "windows")]
 const CLIPBOARD_RESTORE_DELAY_MS: u64 = 200;
 
 #[cfg(any(target_os = "windows", test))]
@@ -38,33 +48,39 @@ where
     F: FnMut(bool) -> Result<T, E>,
 {
     match capture(true) {
-        Ok(snapshot) => Ok((snapshot, None)),
-        Err(all_formats_error) => match capture(false) {
-            Ok(snapshot) => Ok((snapshot, Some(all_formats_error))),
-            Err(standard_formats_error) => Err((all_formats_error, standard_formats_error)),
+        Ok(s) => Ok((s, None)),
+        Err(all_err) => match capture(false) {
+            Ok(s) => Ok((s, Some(all_err))),
+            Err(std_err) => Err((all_err, std_err)),
         },
     }
 }
 
 #[cfg(target_os = "windows")]
 fn capture_clipboard_snapshot() -> Result<uiautomation::clipboards::Snapshot, AppError> {
-    use uiautomation::clipboards::Clipboard;
-
-    let clipboard = Clipboard::open()
-        .map_err(|error| AppError::Other(format!("打开剪贴板以创建快照失败: {error}")))?;
-
-    match try_all_then_standard(|try_all_formats| clipboard.snapshot(try_all_formats)) {
-        Ok((snapshot, None)) => Ok(snapshot),
-        Ok((snapshot, Some(all_formats_error))) => {
-            log::warn!(
-                "完整剪贴板快照失败，已回退到标准格式快照: {all_formats_error}"
-            );
+    let clipboard = uiautomation::clipboards::Clipboard::open()
+        .map_err(|e| AppError::Other(format!("打开剪贴板以创建快照失败: {e}")))?;
+    match try_all_then_standard(|all| clipboard.snapshot(all)) {
+        Ok((snapshot, err)) => {
+            if let Some(e) = err {
+                log::warn!("完整剪贴板快照失败，已回退到标准格式快照: {e}");
+            }
             Ok(snapshot)
         }
-        Err((all_formats_error, standard_formats_error)) => Err(AppError::Other(format!(
-            "创建剪贴板快照失败（完整格式: {all_formats_error}; 标准格式: {standard_formats_error}）"
+        Err((all_err, std_err)) => Err(AppError::Other(format!(
+            "创建剪贴板快照失败（完整格式: {all_err}; 标准格式: {std_err}）"
         ))),
     }
+}
+
+#[cfg(target_os = "windows")]
+fn restore_clipboard_snapshot(
+    snapshot: uiautomation::clipboards::Snapshot,
+) -> Result<(), AppError> {
+    uiautomation::clipboards::Clipboard::open()
+        .map_err(|e| AppError::Other(format!("打开剪贴板以恢复快照失败: {e}")))?
+        .restore(snapshot)
+        .map_err(|e| AppError::Other(format!("恢复剪贴板快照失败: {e}")))
 }
 
 #[cfg(target_os = "windows")]
@@ -85,7 +101,6 @@ fn ensure_paste_target(target: Option<isize>) -> Result<(), AppError> {
 #[cfg(target_os = "windows")]
 fn send_inputs_to_target(inputs: &[INPUT], target: Option<isize>) -> Result<(), AppError> {
     const SENDINPUT_CHUNK_SIZE: usize = 128;
-
     for chunk in inputs.chunks(SENDINPUT_CHUNK_SIZE) {
         ensure_paste_target(target)?;
         let sent = unsafe {
@@ -97,8 +112,7 @@ fn send_inputs_to_target(inputs: &[INPUT], target: Option<isize>) -> Result<(), 
         };
         if sent as usize != chunk.len() {
             return Err(AppError::Other(format!(
-                "SendInput 调用失败：只发送了 {}/{} 个输入事件（{}）",
-                sent,
+                "SendInput 调用失败：只发送了 {sent}/{} 个输入事件（{}）",
                 chunk.len(),
                 std::io::Error::last_os_error()
             )));
@@ -110,15 +124,12 @@ fn send_inputs_to_target(inputs: &[INPUT], target: Option<isize>) -> Result<(), 
 #[cfg(target_os = "windows")]
 fn release_stuck_modifiers() -> Result<(), AppError> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-
     const MODIFIER_VKS: [u16; 8] = [0x5B, 0x5C, 0xA4, 0xA5, 0xA0, 0xA1, 0xA2, 0xA3];
-
     let release: Vec<INPUT> = MODIFIER_VKS
         .iter()
         .filter(|&&vk| unsafe { GetAsyncKeyState(vk as i32) } < 0)
         .map(|&vk| make_key_input(vk, 0, KEYEVENTF_KEYUP))
         .collect();
-
     if !release.is_empty() {
         log::debug!("释放 {} 个残留修饰键", release.len());
         send_inputs(&release)?;
@@ -131,7 +142,6 @@ pub fn grab_selected_text() -> Option<String> {
     {
         grab_selected_text_uia()
     }
-
     #[cfg(not(target_os = "windows"))]
     {
         None
@@ -142,66 +152,42 @@ pub fn grab_selected_text_robust(app_handle: &tauri::AppHandle) -> Option<String
     if let Some(text) = grab_selected_text() {
         return Some(text);
     }
-
     #[cfg(target_os = "windows")]
     {
         use tauri_plugin_clipboard_manager::ClipboardExt;
-        use uiautomation::clipboards::Clipboard;
-
-        let snapshot = match capture_clipboard_snapshot() {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                log::warn!("划词读取无法保存当前剪贴板，跳过 Ctrl+C 回退: {error}");
-                return None;
-            }
-        };
+        let snapshot = capture_clipboard_snapshot()
+            .map_err(|e| log::warn!("划词读取无法保存当前剪贴板，跳过 Ctrl+C 回退: {e}"))
+            .ok()?;
         let marker = format!("__light_whisper_selection_{:016x}__", rand::random::<u64>());
         if app_handle.clipboard().write_text(&marker).is_err() {
-            if let Ok(clipboard) = Clipboard::open() {
-                let _ = clipboard.restore(snapshot);
-            }
+            let _ = restore_clipboard_snapshot(snapshot);
             return None;
         }
-
-        const VK_CONTROL: u16 = 0x11;
-        const VK_C: u16 = 0x43;
-        let inputs = [
-            make_key_input(VK_CONTROL, 0, 0),
-            make_key_input(VK_C, 0, 0),
-            make_key_input(VK_C, 0, KEYEVENTF_KEYUP),
-            make_key_input(VK_CONTROL, 0, KEYEVENTF_KEYUP),
-        ];
+        let inputs = ctrl_chord(0x43);
         let copy_result = release_stuck_modifiers().and_then(|_| send_inputs(&inputs));
         if copy_result.is_ok() {
             std::thread::sleep(std::time::Duration::from_millis(70));
         }
-
         let copied = app_handle.clipboard().read_text().ok();
         std::thread::sleep(std::time::Duration::from_millis(5));
         let current = app_handle.clipboard().read_text().ok();
         let should_restore = current.as_deref() == Some(marker.as_str())
             || copied
                 .as_deref()
-                .is_some_and(|temporary| current.as_deref() == Some(temporary));
+                .is_some_and(|t| current.as_deref() == Some(t));
         if should_restore {
-            if let Ok(clipboard) = Clipboard::open() {
-                if let Err(error) = clipboard.restore(snapshot) {
-                    log::warn!("恢复划词读取前的剪贴板失败: {error}");
-                }
+            if let Err(e) = restore_clipboard_snapshot(snapshot) {
+                log::warn!("恢复划词读取前的剪贴板失败: {e}");
             }
         } else {
             log::debug!("划词读取期间剪贴板已变化，保留新的剪贴板内容");
         }
-
-        if copy_result.is_err() {
-            return None;
-        }
+        copy_result.ok()?;
         copied
-            .filter(|value| value != &marker)
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
+            .filter(|v| v != &marker)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
     }
-
     #[cfg(not(target_os = "windows"))]
     {
         let _ = app_handle;
@@ -211,51 +197,35 @@ pub fn grab_selected_text_robust(app_handle: &tauri::AppHandle) -> Option<String
 
 #[cfg(target_os = "windows")]
 fn grab_selected_text_uia() -> Option<String> {
-    use uiautomation::UIAutomation;
-
-    let automation = UIAutomation::new().ok()?;
-    let focused = automation.get_focused_element().ok()?;
-
-    if let Some(text) = try_get_selection(&focused) {
+    let automation = uiautomation::UIAutomation::new().ok()?;
+    let mut current = automation.get_focused_element().ok()?;
+    if let Some(text) = try_get_selection(&current) {
         return Some(text);
     }
-
     let walker = automation.create_tree_walker().ok()?;
-    let mut current = focused;
     for _ in 0..5 {
-        current = match walker.get_parent(&current) {
-            Ok(parent) => parent,
-            Err(_) => break,
-        };
+        current = walker.get_parent(&current).ok()?;
         if let Some(text) = try_get_selection(&current) {
             return Some(text);
         }
     }
-
     None
 }
 
 #[cfg(target_os = "windows")]
 fn try_get_selection(element: &uiautomation::UIElement) -> Option<String> {
-    use uiautomation::patterns::UITextPattern;
-
-    let pattern: UITextPattern = element.get_pattern().ok()?;
-    let ranges = pattern.get_selection().ok()?;
-
+    let pattern: uiautomation::patterns::UITextPattern = element.get_pattern().ok()?;
     let mut combined = String::new();
-    for range in &ranges {
+    for range in &pattern.get_selection().ok()? {
         if let Ok(text) = range.get_text(-1) {
             combined.push_str(&text);
         }
     }
-
     let trimmed = combined.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
+    (!trimmed.is_empty()).then(|| {
         log::info!("UIA 检测到选中文本（{} 字符）", trimmed.len());
-        Some(trimmed.to_string())
-    }
+        trimmed.to_string()
+    })
 }
 
 #[tauri::command]
@@ -270,11 +240,10 @@ pub async fn copy_to_clipboard(
 
 pub fn write_text_to_clipboard(app_handle: &tauri::AppHandle, text: &str) -> Result<(), AppError> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
-
     app_handle
         .clipboard()
         .write_text(text)
-        .map_err(|e| AppError::Other(format!("写入剪贴板失败: {}", e)))
+        .map_err(|e| AppError::Other(format!("写入剪贴板失败: {e}")))
 }
 
 pub fn should_restore_clipboard_after_paste(
@@ -292,8 +261,8 @@ fn finish_clipboard_paste(
     restore: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<(), AppError> {
     if should_restore_clipboard_after_paste(current_text, text) {
-        if let Err(error) = restore() {
-            log::warn!("{}", error);
+        if let Err(e) = restore() {
+            log::warn!("{e}");
         }
     } else {
         log::debug!("剪贴板内容已变化，跳过恢复以保留用户的新剪贴板内容");
@@ -307,8 +276,7 @@ pub async fn paste_text(
     text: String,
     method: Option<String>,
 ) -> Result<String, AppError> {
-    let method_str = method.as_deref().unwrap_or("sendInput");
-    paste_text_impl(&app_handle, &text, method_str).await
+    paste_text_impl(&app_handle, &text, method.as_deref().unwrap_or("sendInput")).await
 }
 
 pub async fn paste_text_impl(
@@ -329,47 +297,23 @@ pub(crate) async fn paste_text_to_target(
     {
         ensure_paste_target(target)?;
         let use_clipboard = method == "clipboard";
-
         if use_clipboard {
             use tauri_plugin_clipboard_manager::ClipboardExt;
-            use uiautomation::clipboards::{Clipboard, Snapshot};
-
-            fn restore_clipboard_snapshot(snapshot: Snapshot) -> Result<(), AppError> {
-                let clipboard = Clipboard::open()
-                    .map_err(|e| AppError::Other(format!("打开剪贴板以恢复快照失败: {}", e)))?;
-                clipboard
-                    .restore(snapshot)
-                    .map_err(|e| AppError::Other(format!("恢复剪贴板快照失败: {}", e)))
-            }
-
             let clipboard_snapshot = capture_clipboard_snapshot()?;
-
             app_handle
                 .clipboard()
                 .write_text(text)
-                .map_err(|e| AppError::Other(format!("写入剪贴板失败: {}", e)))?;
-
+                .map_err(|e| AppError::Other(format!("写入剪贴板失败: {e}")))?;
             let paste_result = (|| -> Result<(), AppError> {
                 std::thread::sleep(std::time::Duration::from_millis(10));
-
                 release_stuck_modifiers()?;
                 std::thread::sleep(std::time::Duration::from_millis(20));
-
-                const VK_CONTROL: u16 = 0x11;
-                const VK_V: u16 = 0x56;
-                let inputs = [
-                    make_key_input(VK_CONTROL, 0, 0),
-                    make_key_input(VK_V, 0, 0),
-                    make_key_input(VK_V, 0, KEYEVENTF_KEYUP),
-                    make_key_input(VK_CONTROL, 0, KEYEVENTF_KEYUP),
-                ];
+                let inputs = ctrl_chord(0x56);
                 send_inputs_to_target(&inputs, target)
             })();
-
             if paste_result.is_ok() {
                 std::thread::sleep(std::time::Duration::from_millis(CLIPBOARD_RESTORE_DELAY_MS));
             }
-
             let current_clipboard_text = app_handle.clipboard().read_text().ok();
             finish_clipboard_paste(
                 paste_result,
@@ -379,90 +323,56 @@ pub(crate) async fn paste_text_to_target(
             )?;
         } else {
             use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SendMessageW};
-
-            const VK_RETURN: u16 = 0x0D;
-            const VK_TAB: u16 = 0x09;
             const WM_IME_CONTROL: u32 = 0x0283;
             const IMC_GETOPENSTATUS: usize = 0x0005;
             const IMC_SETOPENSTATUS: usize = 0x0006;
-
             release_stuck_modifiers()?;
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             ensure_paste_target(target)?;
-
-            let hwnd = unsafe { GetForegroundWindow() };
-            let ime_wnd_ptr = unsafe { ImmGetDefaultIMEWnd(hwnd) };
-
-            let ime_wnd = ime_wnd_ptr as usize;
-            let ime_was_open = if ime_wnd != 0 {
-                let open =
-                    unsafe { SendMessageW(ime_wnd as _, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0) };
-                if open != 0 {
-                    unsafe {
-                        SendMessageW(ime_wnd as _, WM_IME_CONTROL, IMC_SETOPENSTATUS, 0);
-                    }
-                    log::debug!("已临时关闭前台窗口输入法");
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
+            let ime_wnd = unsafe { ImmGetDefaultIMEWnd(GetForegroundWindow()) } as usize;
+            let ime_was_open = ime_wnd != 0
+                && unsafe { SendMessageW(ime_wnd as _, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0) } != 0;
+            if ime_was_open {
+                unsafe { SendMessageW(ime_wnd as _, WM_IME_CONTROL, IMC_SETOPENSTATUS, 0) };
+                log::debug!("已临时关闭前台窗口输入法");
+            }
+            let mut inputs = Vec::new();
+            let mut push_tap = |vk, scan, flags| {
+                inputs.push(make_key_input(vk, scan, flags));
+                inputs.push(make_key_input(vk, scan, flags | KEYEVENTF_KEYUP));
             };
-
-            let mut inputs: Vec<INPUT> = Vec::new();
             for ch in text.chars() {
                 match ch {
                     '\r' => {}
-                    '\n' => {
-                        inputs.push(make_key_input(VK_RETURN, 0, 0));
-                        inputs.push(make_key_input(VK_RETURN, 0, KEYEVENTF_KEYUP));
-                    }
-                    '\t' => {
-                        inputs.push(make_key_input(VK_TAB, 0, 0));
-                        inputs.push(make_key_input(VK_TAB, 0, KEYEVENTF_KEYUP));
-                    }
+                    '\n' => push_tap(0x0D, 0, 0),
+                    '\t' => push_tap(0x09, 0, 0),
                     _ => {
-                        for code_unit in ch.encode_utf16(&mut [0; 2]) {
-                            inputs.push(make_key_input(0, *code_unit, KEYEVENTF_UNICODE));
-                            inputs.push(make_key_input(
-                                0,
-                                *code_unit,
-                                KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                            ));
+                        for u in ch.encode_utf16(&mut [0; 2]) {
+                            push_tap(0, *u, KEYEVENTF_UNICODE);
                         }
                     }
                 }
             }
-            let send_result = if !inputs.is_empty() {
-                send_inputs_to_target(&inputs, target)
-            } else {
+            let send_result = if inputs.is_empty() {
                 Ok(())
+            } else {
+                send_inputs_to_target(&inputs, target)
             };
-
             if ime_was_open {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                unsafe {
-                    SendMessageW(ime_wnd as _, WM_IME_CONTROL, IMC_SETOPENSTATUS, 1);
-                }
+                unsafe { SendMessageW(ime_wnd as _, WM_IME_CONTROL, IMC_SETOPENSTATUS, 1) };
                 log::debug!("已恢复前台窗口输入法");
             }
-
             send_result?;
         }
     }
-
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = app_handle;
-        let _ = text;
-        let _ = method;
-        let _ = target;
+        let _ = (app_handle, text, method, target);
         return Err(AppError::Other(
             "当前平台暂不支持自动输入，仅 Windows 可用".to_string(),
         ));
     }
-
     log::info!("已输入 {} 个字符", text.len());
     Ok("已输入".to_string())
 }

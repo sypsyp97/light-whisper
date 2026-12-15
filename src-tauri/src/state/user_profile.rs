@@ -5,7 +5,6 @@ use std::collections::HashMap;
 #[serde(rename_all = "lowercase")]
 pub enum HotWordSource {
     User,
-
     Learned,
 }
 
@@ -14,31 +13,24 @@ pub enum HotWordSource {
 pub enum CorrectionSource {
     #[default]
     Ai,
-
     User,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HotWord {
     pub text: String,
-
     pub weight: u8,
     pub source: HotWordSource,
     pub use_count: u32,
-
     pub last_used: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CorrectionPattern {
     pub original: String,
-
     pub corrected: String,
-
     pub count: u32,
-
     pub last_seen: u64,
-
     #[serde(default)]
     pub source: CorrectionSource,
 }
@@ -68,7 +60,7 @@ pub struct JevConnection {
     pub model: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct JevConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -84,20 +76,6 @@ pub struct JevConfig {
     pub polish_audit: bool,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub connections: HashMap<JevProvider, JevConnection>,
-}
-
-impl Default for JevConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            provider: JevProvider::TypeSafe,
-            screen_routing: false,
-            correction_review: false,
-            search_routing: false,
-            polish_audit: false,
-            connections: HashMap::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -120,62 +98,40 @@ pub struct UserProfile {
     pub correction_patterns: Vec<CorrectionPattern>,
     pub vocab_frequency: HashMap<String, VocabEntry>,
     pub total_transcriptions: u64,
-
     pub last_updated: u64,
-
     pub llm_provider: LlmProviderConfig,
-
     #[serde(default)]
     pub jev: JevConfig,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation_target: Option<String>,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation_hotkey: Option<String>,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_prompt: Option<String>,
-
     #[serde(default)]
     pub polish_structure_level: PolishStructureLevel,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_hotkey: Option<String>,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_system_prompt: Option<String>,
-
     #[serde(default)]
     pub assistant_screen_context_enabled: bool,
-
     #[serde(default)]
     pub ai_polish_screen_context_enabled: bool,
-
     #[serde(default)]
     pub selection_assistant: SelectionAssistantConfig,
-
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_hot_words: Vec<String>,
-
     #[serde(default)]
     pub web_search: WebSearchConfig,
-
     #[serde(default)]
     pub correction_validation_enabled: bool,
-
     #[serde(default)]
     pub last_correction_validation: u64,
-
     #[serde(default)]
     pub history_settings: HistorySettings,
-
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub app_profile_rules: Vec<AppProfileRule>,
-}
-
-fn default_history_enabled() -> bool {
-    false
 }
 
 fn default_history_retention_days() -> u32 {
@@ -184,11 +140,10 @@ fn default_history_retention_days() -> u32 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistorySettings {
-    #[serde(default = "default_history_enabled")]
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub save_audio: bool,
-
     #[serde(default = "default_history_retention_days")]
     pub retention_days: u32,
 }
@@ -277,6 +232,10 @@ pub struct ResolvedAppProfile {
     pub custom_prompt: Option<String>,
 }
 
+fn trimmed_non_empty(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|v| !v.is_empty())
+}
+
 fn normalized_process_name(value: &str) -> String {
     let normalized = value.trim().to_lowercase();
     normalized
@@ -287,21 +246,14 @@ fn normalized_process_name(value: &str) -> String {
 
 impl AppProfileRule {
     pub fn matches(&self, process_name: &str, window_title: &str) -> bool {
-        if !self.enabled || self.process_name.trim().is_empty() {
-            return false;
-        }
-        if normalized_process_name(&self.process_name) != normalized_process_name(process_name) {
-            return false;
-        }
-        match self
-            .window_title_contains
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+        if !self.enabled
+            || self.process_name.trim().is_empty()
+            || normalized_process_name(&self.process_name) != normalized_process_name(process_name)
         {
-            Some(needle) => window_title.to_lowercase().contains(&needle.to_lowercase()),
-            None => true,
+            return false;
         }
+        trimmed_non_empty(&self.window_title_contains)
+            .is_none_or(|needle| window_title.to_lowercase().contains(&needle.to_lowercase()))
     }
 
     fn resolve(&self) -> ResolvedAppProfile {
@@ -313,12 +265,9 @@ impl AppProfileRule {
         let translation_target = match self.translation {
             AppTranslationOverride::Inherit => None,
             AppTranslationOverride::Disabled => Some(None),
-            AppTranslationOverride::Target => self
-                .translation_target
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(|value| Some(value.to_string())),
+            AppTranslationOverride::Target => {
+                trimmed_non_empty(&self.translation_target).map(|v| Some(v.to_string()))
+            }
         };
         ResolvedAppProfile {
             rule_id: Some(self.id.clone()),
@@ -327,12 +276,7 @@ impl AppProfileRule {
             translation_target,
             screen_context_enabled: bool_override(self.screen_context),
             history_enabled: bool_override(self.history),
-            custom_prompt: self
-                .custom_prompt
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string),
+            custom_prompt: trimmed_non_empty(&self.custom_prompt).map(str::to_string),
         }
     }
 }
@@ -386,15 +330,10 @@ impl Default for SelectionAssistantConfig {
 pub enum WebSearchProvider {
     #[default]
     ModelNative,
-
     Bing,
-
     Exa,
-
     Tavily,
-
     Google,
-
     Keenable,
 }
 
@@ -405,7 +344,6 @@ impl WebSearchProvider {
             Self::Tavily => Some("web-search-tavily-key"),
             Self::Google => Some("web-search-google-key"),
             Self::Keenable => Some("web-search-keenable-key"),
-
             Self::Bing | Self::ModelNative => None,
         }
     }
@@ -427,7 +365,6 @@ pub struct WebSearchConfig {
     pub enabled: bool,
     #[serde(default)]
     pub provider: WebSearchProvider,
-
     #[serde(default = "default_max_results")]
     pub max_results: u8,
 }
@@ -458,7 +395,6 @@ pub enum ApiFormat {
 #[serde(rename_all = "snake_case")]
 pub enum OpenaiAuthMode {
     ApiKey,
-
     Oauth,
 }
 
@@ -474,11 +410,8 @@ pub enum XaiAuthMode {
 pub enum PolishStructureLevel {
     #[default]
     Off,
-
     Light,
-
     Balanced,
-
     Strong,
 }
 
@@ -487,13 +420,9 @@ pub enum PolishStructureLevel {
 pub enum LlmReasoningMode {
     #[default]
     ProviderDefault,
-
     Off,
-
     Light,
-
     Balanced,
-
     Deep,
 }
 
@@ -510,67 +439,48 @@ pub struct CustomProvider {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmProviderConfig {
     pub active: String,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_model: Option<String>,
-
     #[serde(default)]
     pub reasoning_mode: LlmReasoningMode,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polish_reasoning_mode: Option<LlmReasoningMode>,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_reasoning_mode: Option<LlmReasoningMode>,
-
     #[serde(default)]
     pub assistant_use_separate_model: bool,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_model: Option<String>,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_provider: Option<String>,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_reasoning_mode: Option<LlmReasoningMode>,
-
     #[serde(default)]
     pub selection_use_separate_model: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_provider: Option<String>,
-
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_providers: Vec<CustomProvider>,
-
     #[serde(default)]
     pub validation_use_separate_model: bool,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation_provider: Option<String>,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation_model: Option<String>,
-
     #[serde(default)]
     pub screen_vision_enabled: bool,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_vision_provider: Option<String>,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_vision_model: Option<String>,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openai_auth_mode: Option<OpenaiAuthMode>,
-
     #[serde(default)]
     pub openai_fast_mode: bool,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xai_auth_mode: Option<XaiAuthMode>,
 }
@@ -613,16 +523,41 @@ impl LlmProviderConfig {
         )
     }
 
+    fn is_known_provider(&self, provider: &str) -> bool {
+        Self::is_builtin_provider(provider)
+            || self.custom_providers.iter().any(|p| p.id == provider)
+    }
+
+    fn resolve_separate_provider(&self, enabled: bool, provider: &Option<String>) -> String {
+        if enabled {
+            if let Some(p) = provider.as_deref().filter(|p| self.is_known_provider(p)) {
+                return p.to_string();
+            }
+        }
+        self.resolve_active_provider()
+    }
+
+    fn strict_override<'a>(
+        &self,
+        enabled: bool,
+        provider: &'a Option<String>,
+        model: &'a Option<String>,
+    ) -> Option<(&'a str, &'a str)> {
+        if !enabled {
+            return None;
+        }
+        let provider = trimmed_non_empty(provider).filter(|p| self.is_known_provider(p))?;
+        let model = trimmed_non_empty(model)?;
+        Some((provider, model))
+    }
+
     pub fn resolve_active_provider(&self) -> String {
-        if Self::is_builtin_provider(&self.active)
-            || self.custom_providers.iter().any(|p| p.id == self.active)
-        {
+        if self.is_known_provider(&self.active) {
             return self.active.clone();
         }
-
         self.custom_providers
             .last()
-            .map(|provider| provider.id.clone())
+            .map(|p| p.id.clone())
             .unwrap_or_else(|| "cerebras".to_string())
     }
 
@@ -630,7 +565,6 @@ impl LlmProviderConfig {
         if self.active != removed_id {
             return self.resolve_active_provider();
         }
-
         if let Some(index) = self
             .custom_providers
             .iter()
@@ -639,19 +573,17 @@ impl LlmProviderConfig {
             if index > 0 {
                 return self.custom_providers[index - 1].id.clone();
             }
-
             if let Some(next) = self
                 .custom_providers
                 .iter()
                 .enumerate()
                 .rev()
                 .find(|(idx, _)| *idx != index)
-                .map(|(_, provider)| provider.id.clone())
+                .map(|(_, p)| p.id.clone())
             {
                 return next;
             }
         }
-
         "cerebras".to_string()
     }
 
@@ -664,140 +596,82 @@ impl LlmProviderConfig {
     }
 
     pub fn assistant_model(&self) -> Option<&str> {
-        if !self.assistant_use_separate_model {
-            return None;
-        }
-        self.assistant_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    }
-
-    pub fn selection_reasoning_mode(&self) -> LlmReasoningMode {
-        if self.has_valid_separate_selection_model() {
-            self.selection_reasoning_mode
-                .unwrap_or_else(|| self.polish_reasoning_mode())
-        } else {
-            self.polish_reasoning_mode()
-        }
-    }
-
-    pub fn selection_model(&self) -> Option<&str> {
-        if !self.has_valid_separate_selection_model() {
-            return None;
-        }
-        self.selection_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    }
-
-    pub fn resolve_selection_provider(&self) -> String {
-        if self.has_valid_separate_selection_model() {
-            return self
-                .selection_provider
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or_default()
-                .to_string();
-        }
-        self.resolve_active_provider()
-    }
-
-    fn has_valid_separate_selection_model(&self) -> bool {
-        if !self.selection_use_separate_model {
-            return false;
-        }
-        let provider = self
-            .selection_provider
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let model_is_set = self
-            .selection_model
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|value| !value.is_empty());
-        provider.is_some_and(|provider| {
-            Self::is_builtin_provider(provider)
-                || self.custom_providers.iter().any(|item| item.id == provider)
-        }) && model_is_set
-    }
-
-    pub fn validation_model(&self) -> Option<&str> {
-        if !self.validation_use_separate_model {
-            return None;
-        }
-        self.validation_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    }
-
-    pub fn resolve_validation_provider(&self) -> String {
-        if self.validation_use_separate_model {
-            if let Some(ref p) = self.validation_provider {
-                if Self::is_builtin_provider(p)
-                    || self.custom_providers.iter().any(|cp| cp.id == *p)
-                {
-                    return p.clone();
-                }
-            }
-        }
-        self.resolve_active_provider()
-    }
-
-    pub fn screen_vision_model(&self) -> Option<&str> {
-        if !self.has_valid_screen_vision_model() {
-            return None;
-        }
-        self.screen_vision_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    }
-
-    pub fn resolve_screen_vision_provider(&self) -> Option<String> {
-        if !self.has_valid_screen_vision_model() {
-            return None;
-        }
-        self.screen_vision_provider
-            .as_deref()
-            .map(str::trim)
-            .map(str::to_string)
-    }
-
-    pub fn has_valid_screen_vision_model(&self) -> bool {
-        if !self.screen_vision_enabled {
-            return false;
-        }
-        let provider = self
-            .screen_vision_provider
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let model_is_set = self
-            .screen_vision_model
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|value| !value.is_empty());
-        provider.is_some_and(|provider| {
-            Self::is_builtin_provider(provider)
-                || self.custom_providers.iter().any(|item| item.id == provider)
-        }) && model_is_set
+        self.assistant_use_separate_model
+            .then(|| trimmed_non_empty(&self.assistant_model))
+            .flatten()
     }
 
     pub fn resolve_assistant_provider(&self) -> String {
-        if self.assistant_use_separate_model {
-            if let Some(ref p) = self.assistant_provider {
-                if Self::is_builtin_provider(p)
-                    || self.custom_providers.iter().any(|cp| cp.id == *p)
-                {
-                    return p.clone();
-                }
-            }
-        }
-        self.resolve_active_provider()
+        self.resolve_separate_provider(self.assistant_use_separate_model, &self.assistant_provider)
+    }
+
+    pub fn selection_reasoning_mode(&self) -> LlmReasoningMode {
+        self.strict_override(
+            self.selection_use_separate_model,
+            &self.selection_provider,
+            &self.selection_model,
+        )
+        .and(self.selection_reasoning_mode)
+        .unwrap_or_else(|| self.polish_reasoning_mode())
+    }
+
+    pub fn selection_model(&self) -> Option<&str> {
+        self.strict_override(
+            self.selection_use_separate_model,
+            &self.selection_provider,
+            &self.selection_model,
+        )
+        .map(|(_, model)| model)
+    }
+
+    pub fn resolve_selection_provider(&self) -> String {
+        self.strict_override(
+            self.selection_use_separate_model,
+            &self.selection_provider,
+            &self.selection_model,
+        )
+        .map(|(provider, _)| provider.to_string())
+        .unwrap_or_else(|| self.resolve_active_provider())
+    }
+
+    pub fn validation_model(&self) -> Option<&str> {
+        self.validation_use_separate_model
+            .then(|| trimmed_non_empty(&self.validation_model))
+            .flatten()
+    }
+
+    pub fn resolve_validation_provider(&self) -> String {
+        self.resolve_separate_provider(
+            self.validation_use_separate_model,
+            &self.validation_provider,
+        )
+    }
+
+    pub fn screen_vision_model(&self) -> Option<&str> {
+        self.strict_override(
+            self.screen_vision_enabled,
+            &self.screen_vision_provider,
+            &self.screen_vision_model,
+        )
+        .map(|(_, model)| model)
+    }
+
+    pub fn resolve_screen_vision_provider(&self) -> Option<String> {
+        self.strict_override(
+            self.screen_vision_enabled,
+            &self.screen_vision_provider,
+            &self.screen_vision_model,
+        )
+        .map(|(provider, _)| provider.to_string())
+    }
+
+    pub fn has_valid_screen_vision_model(&self) -> bool {
+        self.strict_override(
+            self.screen_vision_enabled,
+            &self.screen_vision_provider,
+            &self.screen_vision_model,
+        )
+        .is_some()
     }
 }
 

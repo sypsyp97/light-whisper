@@ -134,29 +134,27 @@ impl HistorySessionContext {
             if !self.enabled {
                 return Ok(None);
             }
-            let audio_file = if let Some(samples) = self.audio_samples {
-                let sample_rate = self.sample_rate;
-                let encoded =
-                    tokio::task::spawn_blocking(move || encode_wav(&samples, sample_rate)).await;
-                match encoded {
-                    Ok(Ok(wav)) => match history_service::save_audio(session_id, wav).await {
-                        Ok(file_name) => Some(file_name),
-                        Err(error) => {
-                            log::warn!("保存历史音频失败，继续仅保存文本: {error}");
+            let audio_file = match self.audio_samples {
+                Some(samples) => {
+                    let sample_rate = self.sample_rate;
+                    match tokio::task::spawn_blocking(move || encode_wav(&samples, sample_rate))
+                        .await
+                    {
+                        Ok(Ok(wav)) => history_service::save_audio(session_id, wav)
+                            .await
+                            .inspect_err(|e| log::warn!("保存历史音频失败，继续仅保存文本: {e}"))
+                            .ok(),
+                        Ok(Err(e)) => {
+                            log::warn!("编码历史音频失败，继续仅保存文本: {e}");
                             None
                         }
-                    },
-                    Ok(Err(error)) => {
-                        log::warn!("编码历史音频失败，继续仅保存文本: {error}");
-                        None
-                    }
-                    Err(error) => {
-                        log::warn!("编码历史音频任务异常，继续仅保存文本: {error}");
-                        None
+                        Err(e) => {
+                            log::warn!("编码历史音频任务异常，继续仅保存文本: {e}");
+                            None
+                        }
                     }
                 }
-            } else {
-                None
+                None => None,
             };
             persist_history_insert(
                 app_handle,
@@ -177,9 +175,9 @@ impl HistorySessionContext {
                     app_window_title: self.app_window_title,
                     app_rule_name: self.app_rule_name,
                     audio_file,
-                    asr_ms: timing.and_then(|value| value.asr_ms),
-                    polish_ms: timing.and_then(|value| value.polish_ms),
-                    total_ms: timing.and_then(|value| value.total_ms),
+                    asr_ms: timing.and_then(|v| v.asr_ms),
+                    polish_ms: timing.and_then(|v| v.polish_ms),
+                    total_ms: timing.and_then(|v| v.total_ms),
                     error: error.map(str::to_string),
                     reprocessed_from_id: None,
                 },
@@ -216,6 +214,39 @@ fn elapsed_ms(start: Instant) -> u64 {
     start.elapsed().as_millis().min(u64::MAX as u128) as u64
 }
 
+fn make_timing(asr_ms: u64, polish_ms: Option<u64>, start: Instant) -> TranscriptionTiming {
+    TranscriptionTiming {
+        asr_ms: Some(asr_ms),
+        polish_ms,
+        total_ms: Some(elapsed_ms(start)),
+    }
+}
+
+async fn join_audio_and_interim(
+    audio_thread: Option<std::thread::JoinHandle<()>>,
+    interim_task: Option<tokio::task::JoinHandle<()>>,
+    warn_timeout: bool,
+) {
+    if let Some(h) = audio_thread {
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = h.join();
+        })
+        .await;
+    }
+    if let Some(t) = interim_task {
+        let abort_handle = t.abort_handle();
+        if tokio::time::timeout(Duration::from_secs(5), t)
+            .await
+            .is_err()
+        {
+            if warn_timeout {
+                log::warn!("interim 任务超时 (5s)，强制中止");
+            }
+            abort_handle.abort();
+        }
+    }
+}
+
 fn screen_context_allowed(
     requested: bool,
     captured: Option<&ForegroundApp>,
@@ -232,7 +263,6 @@ fn resolve_recording_app_profile(
         Some(app) if !app.process_name.trim().is_empty() => {
             profile.resolve_app_profile(&app.process_name, &app.window_title)
         }
-
         _ => ResolvedAppProfile {
             screen_context_enabled: Some(false),
             history_enabled: Some(false),
@@ -263,46 +293,28 @@ pub async fn finalize_recording(
     } = session;
     let finalize_start = Instant::now();
 
-    if let Some(h) = audio_thread {
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = h.join();
-        })
-        .await;
-    }
-
-    if let Some(t) = interim_task {
-        let abort_handle = t.abort_handle();
-        if tokio::time::timeout(std::time::Duration::from_secs(5), t)
-            .await
-            .is_err()
-        {
-            log::warn!("interim 任务超时 (5s)，强制中止");
-            abort_handle.abort();
-        }
-    }
+    join_audio_and_interim(audio_thread, interim_task, true).await;
 
     let native_finish_start = Instant::now();
     let native_result = match native_recording {
-        Some(recording) => Some(recording.finish().await.map_err(|error| error.to_string())),
+        Some(recording) => Some(recording.finish().await.map_err(|e| e.to_string())),
         None => None,
     };
     let native_finish_ms = native_result
         .as_ref()
         .map(|_| elapsed_ms(native_finish_start));
 
-    let (edit_context, edit_grab_status): (Option<String>, EditGrabStatus) = match edit_grab {
+    let (edit_context, edit_grab_status) = match edit_grab {
         Some(handle) => {
             let abort_handle = handle.abort_handle();
-            match tokio::time::timeout(std::time::Duration::from_millis(EDIT_GRAB_WAIT_MS), handle)
-                .await
-            {
+            match tokio::time::timeout(Duration::from_millis(EDIT_GRAB_WAIT_MS), handle).await {
                 Ok(Ok(Some(selected))) => (Some(selected), EditGrabStatus::Ok),
                 Ok(Ok(None)) => {
                     log::debug!("选中文本抓取完成：当前没有选中文本");
                     (None, EditGrabStatus::Empty)
                 }
-                Ok(Err(join_err)) => {
-                    log::debug!("选中文本抓取任务 join 失败: {}", join_err);
+                Ok(Err(err)) => {
+                    log::debug!("选中文本抓取任务 join 失败: {}", err);
                     (None, EditGrabStatus::Unsupported)
                 }
                 Err(_) => {
@@ -323,23 +335,24 @@ pub async fn finalize_recording(
     };
 
     let state = app_handle.state::<AppState>();
-    let app_profile = state
-        .with_profile(|profile| resolve_recording_app_profile(profile, foreground_app.as_ref()));
+    let (app_profile, history_settings) = state.with_profile(|p| {
+        (
+            resolve_recording_app_profile(p, foreground_app.as_ref()),
+            p.history_settings.clone(),
+        )
+    });
     if foreground_app
         .as_ref()
         .is_none_or(|app| app.process_name.trim().is_empty())
     {
         log::warn!("无法确认录音目标进程，已禁用本次屏幕上下文和历史保存");
     }
-    let history_settings = state.with_profile(|profile| profile.history_settings.clone());
     let history_enabled = app_profile
         .history_enabled
         .unwrap_or(history_settings.enabled);
     let app_context = foreground_app.as_ref().and_then(|app| {
         crate::utils::foreground::prompt_context_from_parts(&app.process_name, &app.window_title)
     });
-    let history_engine = paths::read_engine_config();
-
     let final_count = samples.lock().len();
     let cached = interim_cache.lock().clone();
     let duration_sec = final_count as f64 / sample_rate as f64;
@@ -355,27 +368,26 @@ pub async fn finalize_recording(
             RecordingOutcomeKind::TooShort,
             None,
         );
-        flush_pending_paste(&app_handle);
         return;
     }
 
-    let history_workflow = if mode == RecordingMode::Assistant {
-        "assistant"
-    } else if edit_context.is_some() {
-        "edit"
-    } else {
-        "dictation"
-    };
     let history = HistorySessionContext {
         enabled: history_enabled,
         retention_days: history_settings.retention_days,
         session_id,
         mode,
-        workflow: history_workflow.to_string(),
+        workflow: if mode == RecordingMode::Assistant {
+            "assistant"
+        } else if edit_context.is_some() {
+            "edit"
+        } else {
+            "dictation"
+        }
+        .to_string(),
         duration_sec,
-        engine: history_engine.clone(),
-        app_process: foreground_app.as_ref().map(|app| app.process_name.clone()),
-        app_window_title: foreground_app.as_ref().map(|app| app.window_title.clone()),
+        engine: paths::read_engine_config(),
+        app_process: foreground_app.as_ref().map(|a| a.process_name.clone()),
+        app_window_title: foreground_app.as_ref().map(|a| a.window_title.clone()),
         app_rule_name: app_profile.rule_name.clone(),
         audio_samples: history_audio_snapshot(
             &samples,
@@ -385,37 +397,31 @@ pub async fn finalize_recording(
     };
 
     let asr_start = Instant::now();
-    let (asr_text, detected_lang): (Result<String, String>, Option<String>) =
-        if let Some(result) = native_result {
-            match result {
-                Ok(result) => (Ok(result.text), result.language),
-                Err(error) => (Err(error), None),
-            }
-        } else {
-            match cached {
-                Some(ref c) if can_reuse_interim(c, final_count, sample_rate) => {
-                    log::info!(
-                        "复用 interim 缓存 (尾部间隙 {:.0}ms)",
-                        (final_count - c.sample_count) as f64 * 1000.0 / sample_rate as f64
-                    );
-                    (Ok(c.text.clone()), c.language.clone())
-                }
-                _ => match do_final_asr(&app_handle, state.inner(), &samples, sample_rate).await {
-                    Ok(r) => (Ok(r.text), r.language),
-                    Err(e) => (Err(e), None),
-                },
-            }
-        };
+    let (asr_text, detected_lang) = if let Some(result) = native_result {
+        match result {
+            Ok(r) => (Ok(r.text), r.language),
+            Err(e) => (Err(e), None),
+        }
+    } else if let Some(c) = cached
+        .as_ref()
+        .filter(|c| can_reuse_interim(c, final_count, sample_rate))
+    {
+        log::info!(
+            "复用 interim 缓存 (尾部间隙 {:.0}ms)",
+            (final_count - c.sample_count) as f64 * 1000.0 / sample_rate as f64
+        );
+        (Ok(c.text.clone()), c.language.clone())
+    } else {
+        match do_final_asr(&app_handle, state.inner(), &samples, sample_rate).await {
+            Ok(r) => (Ok(r.text), r.language),
+            Err(e) => (Err(e), None),
+        }
+    };
 
     let asr_elapsed_ms = native_finish_ms.unwrap_or_else(|| elapsed_ms(asr_start));
     let text = match asr_text {
         Ok(t) => t.trim().to_string(),
         Err(e) => {
-            let timing = TranscriptionTiming {
-                asr_ms: Some(asr_elapsed_ms),
-                polish_ms: None,
-                total_ms: Some(elapsed_ms(finalize_start)),
-            };
             emit_error(
                 &app_handle,
                 session_id,
@@ -424,7 +430,6 @@ pub async fn finalize_recording(
                 RecordingOutcomeKind::AsrError,
                 &e,
             );
-            flush_pending_paste(&app_handle);
             history
                 .persist(
                     &app_handle,
@@ -435,7 +440,7 @@ pub async fn finalize_recording(
                     None,
                     None,
                     None,
-                    Some(timing),
+                    Some(make_timing(asr_elapsed_ms, None, finalize_start)),
                     Some(&e),
                     None,
                 )
@@ -445,13 +450,7 @@ pub async fn finalize_recording(
     };
 
     let lang_ref = detected_lang.as_deref();
-
     if text.is_empty() {
-        let timing = TranscriptionTiming {
-            asr_ms: Some(asr_elapsed_ms),
-            polish_ms: None,
-            total_ms: Some(elapsed_ms(finalize_start)),
-        };
         emit_terminal_outcome(
             &app_handle,
             session_id,
@@ -460,7 +459,6 @@ pub async fn finalize_recording(
             RecordingOutcomeKind::NoSpeech,
             None,
         );
-        flush_pending_paste(&app_handle);
         history
             .persist(
                 &app_handle,
@@ -471,7 +469,7 @@ pub async fn finalize_recording(
                 lang_ref,
                 None,
                 None,
-                Some(timing),
+                Some(make_timing(asr_elapsed_ms, None, finalize_start)),
                 Some("未检测到语音"),
                 None,
             )
@@ -482,7 +480,6 @@ pub async fn finalize_recording(
     if mode == RecordingMode::Dictation && edit_context.is_some() {
         let selected_text = edit_context.unwrap_or_default();
         let edit_started = Instant::now();
-
         log::info!(
             "编辑模式：指令{}字符，选中文本{}字符",
             text.chars().count(),
@@ -502,12 +499,11 @@ pub async fn finalize_recording(
         {
             Ok(outcome) => {
                 let result = outcome.text;
-                let edit_elapsed_ms = elapsed_ms(edit_started);
-                let timing = TranscriptionTiming {
-                    asr_ms: Some(asr_elapsed_ms),
-                    polish_ms: Some(edit_elapsed_ms),
-                    total_ms: Some(elapsed_ms(finalize_start)),
-                };
+                let timing = make_timing(
+                    asr_elapsed_ms,
+                    Some(elapsed_ms(edit_started)),
+                    finalize_start,
+                );
                 emit_done_with_timing(
                     &app_handle,
                     session_id,
@@ -556,12 +552,11 @@ pub async fn finalize_recording(
                 } else {
                     log::warn!("编辑选中文本失败，不替换原文: {}", e);
                 }
-                let edit_elapsed_ms = elapsed_ms(edit_started);
-                let timing = TranscriptionTiming {
-                    asr_ms: Some(asr_elapsed_ms),
-                    polish_ms: Some(edit_elapsed_ms),
-                    total_ms: Some(elapsed_ms(finalize_start)),
-                };
+                let timing = make_timing(
+                    asr_elapsed_ms,
+                    Some(elapsed_ms(edit_started)),
+                    finalize_start,
+                );
                 if cancelled {
                     emit_done_with_timing(
                         &app_handle,
@@ -586,7 +581,6 @@ pub async fn finalize_recording(
                         &format!("编辑失败: {}", e),
                     );
                 }
-                flush_pending_paste(&app_handle);
                 history
                     .persist(
                         &app_handle,
@@ -611,20 +605,14 @@ pub async fn finalize_recording(
     } else if mode == RecordingMode::Assistant {
         let original_request = text;
         let assistant_started = Instant::now();
-        let requested_polish_screen_context = app_profile
-            .screen_context_enabled
-            .unwrap_or_else(|| state.with_profile(|profile| profile.screen_context_enabled()));
+        let (default_screen_context, screen_routing_enabled) =
+            state.with_profile(|p| (p.screen_context_enabled(), p.jev.screen_routing));
         let screen_context_explicit = app_profile.screen_context_enabled.is_some();
-        let screen_routing_enabled = state.with_profile(|profile| profile.jev.screen_routing);
-        let requested_polish_screen_context = if screen_routing_enabled && !screen_context_explicit
-        {
-            false
-        } else {
-            requested_polish_screen_context
-        };
         let assistant_screen_context = app_profile
             .screen_context_enabled
-            .unwrap_or_else(|| state.with_profile(|profile| profile.screen_context_enabled()));
+            .unwrap_or(default_screen_context);
+        let requested_polish_screen_context =
+            !(screen_routing_enabled && !screen_context_explicit) && assistant_screen_context;
         let assistant_request_context = assistant_service::AssistantRequestContext::for_recording(
             assistant_screen_context,
             foreground_app.clone(),
@@ -633,40 +621,39 @@ pub async fn finalize_recording(
         .with_explicit_screen_context(screen_context_explicit);
         let (assistant_generation, cancel_rx) = state.ui.begin_assistant_chat_task();
         let assistant_pipeline = async {
-            let polish_outcome = ai_polish_service::polish_text_with_overrides_detailed(
-                state.inner(),
-                &original_request,
-                &app_handle,
-                session_id,
-                ai_polish_service::PolishOverrides {
-                    ai_polish_enabled: app_profile.ai_polish_enabled,
-                    translation_target: Some(None),
-                    custom_prompt: app_profile.custom_prompt.clone(),
-                    screen_context_enabled: Some(requested_polish_screen_context),
-                    screen_context_explicit,
-                    screen_context_foreground: foreground_app.clone(),
-                    app_context: app_context.clone(),
-                    ..Default::default()
-                },
-            )
-            .await;
-            let (assistant_request, screen_context_description) = match polish_outcome {
-                Ok(outcome) => (outcome.text, outcome.screen_context_description),
-                Err(err) => {
-                    log::warn!("助手请求预润色失败，使用原始转写: {}", err);
-                    (original_request.clone(), None)
-                }
-            };
-            let assistant_request_context = assistant_request_context
-                .with_screen_context_description(screen_context_description);
-
+            let (assistant_request, screen_context_description) =
+                match ai_polish_service::polish_text_with_overrides_detailed(
+                    state.inner(),
+                    &original_request,
+                    &app_handle,
+                    session_id,
+                    ai_polish_service::PolishOverrides {
+                        ai_polish_enabled: app_profile.ai_polish_enabled,
+                        translation_target: Some(None),
+                        custom_prompt: app_profile.custom_prompt.clone(),
+                        screen_context_enabled: Some(requested_polish_screen_context),
+                        screen_context_explicit,
+                        screen_context_foreground: foreground_app.clone(),
+                        app_context: app_context.clone(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                {
+                    Ok(outcome) => (outcome.text, outcome.screen_context_description),
+                    Err(err) => {
+                        log::warn!("助手请求预润色失败，使用原始转写: {}", err);
+                        (original_request.clone(), None)
+                    }
+                };
             assistant_service::generate_content_with_context(
                 state.inner(),
                 &assistant_request,
                 edit_context.as_deref(),
                 &app_handle,
                 session_id,
-                assistant_request_context,
+                assistant_request_context
+                    .with_screen_context_description(screen_context_description),
             )
             .await
         };
@@ -683,22 +670,20 @@ pub async fn finalize_recording(
         )
         .await;
         state.ui.clear_assistant_chat_task(assistant_generation);
-        let assistant_elapsed_ms = elapsed_ms(assistant_started);
+        let timing = make_timing(
+            asr_elapsed_ms,
+            Some(elapsed_ms(assistant_started)),
+            finalize_start,
+        );
 
         match assistant_result {
             Ok(outcome) => {
-                let result = outcome.text;
-                let timing = TranscriptionTiming {
-                    asr_ms: Some(asr_elapsed_ms),
-                    polish_ms: Some(assistant_elapsed_ms),
-                    total_ms: Some(elapsed_ms(finalize_start)),
-                };
                 emit_done_with_timing(
                     &app_handle,
                     session_id,
                     subtitle_show_gen,
                     mode,
-                    &result,
+                    &outcome.text,
                     &original_request,
                     duration_sec,
                     false,
@@ -724,7 +709,7 @@ pub async fn finalize_recording(
                     .persist(
                         &app_handle,
                         "success",
-                        &result,
+                        &outcome.text,
                         &original_request,
                         None,
                         lang_ref,
@@ -737,20 +722,15 @@ pub async fn finalize_recording(
                     .await;
             }
             Err(err) => {
-                let timing = TranscriptionTiming {
-                    asr_ms: Some(asr_elapsed_ms),
-                    polish_ms: Some(assistant_elapsed_ms),
-                    total_ms: Some(elapsed_ms(finalize_start)),
-                };
+                let err_msg = err.to_string();
                 emit_error(
                     &app_handle,
                     session_id,
                     subtitle_show_gen,
                     mode,
                     RecordingOutcomeKind::ProcessingError,
-                    &err.to_string(),
+                    &err_msg,
                 );
-                flush_pending_paste(&app_handle);
                 history
                     .persist(
                         &app_handle,
@@ -762,7 +742,7 @@ pub async fn finalize_recording(
                         None,
                         None,
                         Some(timing),
-                        Some(&err.to_string()),
+                        Some(&err_msg),
                         None,
                     )
                     .await;
@@ -780,12 +760,13 @@ pub async fn finalize_recording(
                 DictationOutputMode::Original => Some(None),
                 DictationOutputMode::Translated => None,
             });
-        let (profile_translation_target, polish_audit_enabled, format_numbers) = state
-            .with_profile(|profile| {
+        let (profile_translation_target, polish_audit_enabled, format_numbers, default_screen_ctx) =
+            state.with_profile(|p| {
                 (
-                    profile.translation_target.clone(),
-                    profile.jev.polish_audit,
-                    profile.local_number_formatting,
+                    p.translation_target.clone(),
+                    p.jev.polish_audit,
+                    p.local_number_formatting,
+                    p.screen_context_enabled(),
                 )
             });
         let prepared = crate::services::prepare_local_dictation(
@@ -798,23 +779,20 @@ pub async fn finalize_recording(
         let effective_translation_target = translation_override
             .clone()
             .unwrap_or(profile_translation_target);
-        let audit_policy = if ai_polish_enabled
-            && polish_audit_enabled
-            && effective_translation_target.is_none()
-        {
-            Some(ai_polish_service::build_jev_audit_policy(
-                state.inner(),
-                &prepared,
-                translation_override.clone(),
-                app_profile.custom_prompt.as_deref(),
-                app_context.as_deref(),
-            ))
-        } else {
-            None
-        };
+        let audit_policy =
+            (ai_polish_enabled && polish_audit_enabled && effective_translation_target.is_none())
+                .then(|| {
+                    ai_polish_service::build_jev_audit_policy(
+                        state.inner(),
+                        &prepared,
+                        translation_override.clone(),
+                        app_profile.custom_prompt.as_deref(),
+                        app_context.as_deref(),
+                    )
+                });
         let requested_screen_context = app_profile
             .screen_context_enabled
-            .unwrap_or_else(|| state.with_profile(|profile| profile.screen_context_enabled()));
+            .unwrap_or(default_screen_ctx);
         let current_foreground = requested_screen_context
             .then(crate::utils::foreground::get_foreground_app)
             .flatten();
@@ -853,10 +831,12 @@ pub async fn finalize_recording(
         .await;
         let elapsed_polish_ms = elapsed_ms(polish_start);
         let (text, history_provider, history_model, polish_elapsed_ms) = match polish_result {
-            Ok(outcome) => {
-                let timing = outcome.executed.then_some(elapsed_polish_ms);
-                (outcome.text, outcome.provider, outcome.model, timing)
-            }
+            Ok(outcome) => (
+                outcome.text,
+                outcome.provider,
+                outcome.model,
+                outcome.executed.then_some(elapsed_polish_ms),
+            ),
             Err(error) if error == ai_polish_service::POLISH_CANCELLED_ERROR => {
                 log::info!("已跳过润色，使用本地听写结果 (session {})", session_id);
                 (prepared.to_string(), None, None, Some(elapsed_polish_ms))
@@ -879,11 +859,7 @@ pub async fn finalize_recording(
                 );
             }
         }
-        let timing = TranscriptionTiming {
-            asr_ms: Some(asr_elapsed_ms),
-            polish_ms: polish_elapsed_ms,
-            total_ms: Some(elapsed_ms(finalize_start)),
-        };
+        let timing = make_timing(asr_elapsed_ms, polish_elapsed_ms, finalize_start);
         emit_done_with_timing(
             &app_handle,
             session_id,
@@ -932,21 +908,7 @@ pub async fn discard_recording(session: RecordingSession) {
     if let Some(grab) = session.edit_grab {
         grab.abort();
     }
-    if let Some(h) = session.audio_thread {
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = h.join();
-        })
-        .await;
-    }
-    if let Some(t) = session.interim_task {
-        let abort_handle = t.abort_handle();
-        if tokio::time::timeout(std::time::Duration::from_secs(5), t)
-            .await
-            .is_err()
-        {
-            abort_handle.abort();
-        }
-    }
+    join_audio_and_interim(session.audio_thread, session.interim_task, false).await;
     if let Some(recording) = session.native_recording {
         if let Err(error) = recording.cancel().await {
             log::warn!("R2T2 录音取消失败: {error}");
@@ -1014,47 +976,13 @@ fn emit_done_with_timing(
     } else {
         RESULT_HIDE_DELAY_MS
     };
-    let idle = app
-        .state::<AppState>()
-        .recording
-        .transition_snapshot_if_current(sid, RecordingPhase::Idle, mode, None, None);
-    if let Some(snapshot) = idle.as_ref() {
-        app.state::<AppState>()
-            .recording
-            .clear_snapshot_if_session(sid);
-        emit_recording_state_snapshot(app, snapshot, None);
+    let recording = &app.state::<AppState>().recording;
+    if let Some(snapshot) =
+        recording.transition_snapshot_if_current(sid, RecordingPhase::Idle, mode, None, None)
+    {
+        recording.clear_snapshot_if_session(sid);
+        emit_recording_state_snapshot(app, &snapshot, None);
     }
-    emit_transcription_result(
-        app,
-        sid,
-        mode,
-        text,
-        original_text,
-        dur,
-        polished,
-        language,
-        edit_grab_status,
-        timing,
-    );
-    if mode != RecordingMode::Assistant || text.is_empty() {
-        crate::commands::window::schedule_subtitle_hide(app, sid, show_gen, mode, delay);
-    }
-    flush_pending_paste(app);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_transcription_result(
-    app: &tauri::AppHandle,
-    sid: u64,
-    mode: RecordingMode,
-    text: &str,
-    original_text: &str,
-    dur: f64,
-    polished: bool,
-    language: Option<&str>,
-    edit_grab_status: EditGrabStatus,
-    timing: Option<TranscriptionTiming>,
-) {
     let mut payload = serde_json::json!({
         "sessionId": sid, "text": text, "interim": false,
         "durationSec": dur, "charCount": text.chars().count(), "polished": polished,
@@ -1065,6 +993,10 @@ fn emit_transcription_result(
         payload["timing"] = serde_json::json!(timing);
     }
     let _ = app.emit("transcription-result", payload);
+    if mode != RecordingMode::Assistant || text.is_empty() {
+        crate::commands::window::schedule_subtitle_hide(app, sid, show_gen, mode, delay);
+    }
+    flush_pending_paste(app);
 }
 
 fn recording_outcome_payload(
@@ -1087,22 +1019,6 @@ fn recording_outcome_payload(
     payload
 }
 
-fn emit_recording_outcome(app: &tauri::AppHandle, snapshot: &RecordingSnapshot) {
-    let Some(outcome) = snapshot.outcome else {
-        return;
-    };
-    let _ = app.emit(
-        "recording-outcome",
-        recording_outcome_payload(
-            snapshot.session_id,
-            snapshot.revision,
-            snapshot.mode,
-            outcome,
-            snapshot.detail.as_deref(),
-        ),
-    );
-}
-
 fn emit_terminal_outcome(
     app: &tauri::AppHandle,
     sid: u64,
@@ -1112,13 +1028,24 @@ fn emit_terminal_outcome(
     detail: Option<&str>,
 ) {
     flush_pending_paste(app);
-    let snapshot = app
+    if let Some(snapshot) = app
         .state::<AppState>()
         .recording
-        .transition_snapshot_if_current(sid, RecordingPhase::Outcome, mode, Some(outcome), detail);
-    if let Some(snapshot) = snapshot.as_ref() {
-        emit_recording_state_snapshot(app, snapshot, detail);
-        emit_recording_outcome(app, snapshot);
+        .transition_snapshot_if_current(sid, RecordingPhase::Outcome, mode, Some(outcome), detail)
+    {
+        emit_recording_state_snapshot(app, &snapshot, detail);
+        if let Some(kind) = snapshot.outcome {
+            let _ = app.emit(
+                "recording-outcome",
+                recording_outcome_payload(
+                    snapshot.session_id,
+                    snapshot.revision,
+                    snapshot.mode,
+                    kind,
+                    snapshot.detail.as_deref(),
+                ),
+            );
+        }
         crate::commands::window::schedule_subtitle_hide(
             app,
             sid,

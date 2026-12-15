@@ -94,81 +94,48 @@ pub(super) async fn run_capture<S: NativeCaptureSink>(
     let mut interval = tokio::time::interval(CAPTURE_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
-    loop {
+    let action = loop {
         if let Some(action) = poll_control(&mut control) {
-            match action {
-                NativeCaptureControl::Cancel => return cancel_capture(&mut sink).await,
-                NativeCaptureControl::Finish => {
-                    return finish_capture(
-                        &mut sink,
-                        &samples,
-                        &mut raw_offset,
-                        &mut resampler,
-                        &mut pending,
-                        &mut on_update,
-                    )
-                    .await;
+            break action;
+        }
+        tokio::select! {
+            biased;
+            command = &mut control => break command.unwrap_or(NativeCaptureControl::Cancel),
+            _ = interval.tick() => {
+                match resample_new_samples(&samples, &mut raw_offset, &mut resampler, &mut pending) {
+                    Ok(()) => {}
+                    Err(error) => {
+                        let _ = sink.cancel().await;
+                        return Err(error);
+                    }
+                }
+                match feed_ready(&mut sink, &mut pending, &mut control, &mut on_update).await {
+                    Ok(None) => {}
+                    Ok(Some(action)) => break action,
+                    Err(error) => {
+                        let _ = sink.cancel().await;
+                        return Err(error);
+                    }
                 }
             }
         }
+    };
 
-        tokio::select! {
-            biased;
-            command = &mut control => {
-                match command {
-                    Ok(NativeCaptureControl::Cancel) | Err(_) => {
-                        return cancel_capture(&mut sink).await;
-                    }
-                    Ok(NativeCaptureControl::Finish) => {
-                        return finish_capture(
-                            &mut sink,
-                            &samples,
-                            &mut raw_offset,
-                            &mut resampler,
-                            &mut pending,
-                            &mut on_update,
-                        )
-                        .await;
-                    }
-                }
-            }
-            _ = interval.tick() => {
-                let raw = match copy_new_samples(&samples, &mut raw_offset) {
-                    Ok(raw) => raw,
-                    Err(error) => {
-                        let _ = sink.cancel().await;
-                        return Err(error);
-                    }
-                };
-                let mut output = Vec::new();
-                if let Err(error) = resampler.process_chunk(&raw, &mut output) {
-                    let _ = sink.cancel().await;
-                    return Err(AppError::Asr(format!("Native ASR capture resampling failed: {error}")));
-                }
-
-                pending.append(&mut output);
-                match feed_ready(&mut sink, &mut pending, &mut control, &mut on_update).await {
-                    Ok(None) => {}
-                    Ok(Some(NativeCaptureControl::Cancel)) => {
-                        return cancel_capture(&mut sink).await;
-                    }
-                    Ok(Some(NativeCaptureControl::Finish)) => {
-                        return finish_capture(
-                            &mut sink,
-                            &samples,
-                            &mut raw_offset,
-                            &mut resampler,
-                            &mut pending,
-                            &mut on_update,
-                        )
-                        .await;
-                    }
-                    Err(error) => {
-                        let _ = sink.cancel().await;
-                        return Err(error);
-                    }
-                }
-            }
+    match action {
+        NativeCaptureControl::Cancel => {
+            sink.cancel().await?;
+            Ok(None)
+        }
+        NativeCaptureControl::Finish => {
+            finish_capture(
+                &mut sink,
+                &samples,
+                &mut raw_offset,
+                &mut resampler,
+                &mut pending,
+                &mut on_update,
+            )
+            .await
         }
     }
 }
@@ -183,19 +150,29 @@ fn poll_control(
     }
 }
 
-fn copy_new_samples(
+fn resample_new_samples(
     samples: &Arc<parking_lot::Mutex<Vec<i16>>>,
     raw_offset: &mut usize,
-) -> Result<Vec<i16>, AppError> {
-    let captured = samples.lock();
-    if captured.len() < *raw_offset {
-        return Err(AppError::Asr(
-            "Native ASR capture sample buffer regressed".to_string(),
-        ));
-    }
-    let new_samples = captured[*raw_offset..].to_vec();
-    *raw_offset = captured.len();
-    Ok(new_samples)
+    resampler: &mut ChunkedResampler,
+    pending: &mut PendingOutput,
+) -> Result<(), AppError> {
+    let raw = {
+        let captured = samples.lock();
+        if captured.len() < *raw_offset {
+            return Err(AppError::Asr(
+                "Native ASR capture sample buffer regressed".to_string(),
+            ));
+        }
+        let slice = captured[*raw_offset..].to_vec();
+        *raw_offset = captured.len();
+        slice
+    };
+    let mut output = Vec::new();
+    resampler
+        .process_chunk(&raw, &mut output)
+        .map_err(|e| AppError::Asr(format!("Native ASR capture resampling failed: {e}")))?;
+    pending.append(&mut output);
+    Ok(())
 }
 
 async fn feed_ready<S: NativeCaptureSink, F: Fn(NativeStreamUpdate) + Send>(
@@ -214,7 +191,6 @@ async fn feed_ready<S: NativeCaptureSink, F: Fn(NativeStreamUpdate) + Send>(
             pending.compact();
             return Ok(None);
         }
-
         let count = if sink.coalesce_feeds() {
             pending.remaining().len()
         } else {
@@ -226,41 +202,6 @@ async fn feed_ready<S: NativeCaptureSink, F: Fn(NativeStreamUpdate) + Send>(
     }
 }
 
-async fn feed_full<S: NativeCaptureSink, F: Fn(NativeStreamUpdate) + Send>(
-    sink: &mut S,
-    pending: &mut PendingOutput,
-    on_update: &mut F,
-) -> Result<(), AppError> {
-    let chunk_samples = sink.chunk_samples().max(1);
-    while pending.remaining().len() >= chunk_samples {
-        let update = sink.feed(&pending.remaining()[..chunk_samples]).await?;
-        pending.consume(chunk_samples);
-        on_update(update);
-    }
-    pending.compact();
-    Ok(())
-}
-
-async fn feed_all<S: NativeCaptureSink, F: Fn(NativeStreamUpdate) + Send>(
-    sink: &mut S,
-    pending: &mut PendingOutput,
-    on_update: &mut F,
-) -> Result<(), AppError> {
-    let chunk_samples = sink.chunk_samples().max(1);
-    while !pending.remaining().is_empty() {
-        let count = if sink.coalesce_feeds() {
-            pending.remaining().len()
-        } else {
-            pending.remaining().len().min(chunk_samples)
-        };
-        let update = sink.feed_final(&pending.remaining()[..count]).await?;
-        pending.consume(count);
-        on_update(update);
-    }
-    pending.compact();
-    Ok(())
-}
-
 async fn finish_capture<S: NativeCaptureSink, F: Fn(NativeStreamUpdate) + Send>(
     sink: &mut S,
     samples: &Arc<parking_lot::Mutex<Vec<i16>>>,
@@ -269,46 +210,38 @@ async fn finish_capture<S: NativeCaptureSink, F: Fn(NativeStreamUpdate) + Send>(
     pending: &mut PendingOutput,
     on_update: &mut F,
 ) -> Result<Option<TranscriptionResult>, AppError> {
-    if !sink.coalesce_feeds() {
-        if let Err(error) = feed_full(sink, pending, on_update).await {
-            let _ = sink.cancel().await;
-            return Err(error);
+    let chunk_samples = sink.chunk_samples().max(1);
+    let drain = async {
+        if !sink.coalesce_feeds() {
+            while pending.remaining().len() >= chunk_samples {
+                let update = sink.feed(&pending.remaining()[..chunk_samples]).await?;
+                pending.consume(chunk_samples);
+                on_update(update);
+            }
+            pending.compact();
         }
-    }
-
-    let raw = match copy_new_samples(samples, raw_offset) {
-        Ok(raw) => raw,
-        Err(error) => {
-            let _ = sink.cancel().await;
-            return Err(error);
+        resample_new_samples(samples, raw_offset, resampler, pending)?;
+        let mut output = Vec::new();
+        resampler.finish(&mut output).map_err(|e| {
+            AppError::Asr(format!("Native ASR capture resampler flush failed: {e}"))
+        })?;
+        pending.append(&mut output);
+        while !pending.remaining().is_empty() {
+            let count = if sink.coalesce_feeds() {
+                pending.remaining().len()
+            } else {
+                pending.remaining().len().min(chunk_samples)
+            };
+            let update = sink.feed_final(&pending.remaining()[..count]).await?;
+            pending.consume(count);
+            on_update(update);
         }
+        pending.compact();
+        Ok::<(), AppError>(())
     };
-    let mut output = Vec::new();
-    if let Err(error) = resampler.process_chunk(&raw, &mut output) {
-        let _ = sink.cancel().await;
-        return Err(AppError::Asr(format!(
-            "Native ASR capture resampling failed: {error}"
-        )));
-    }
-    pending.append(&mut output);
-    if let Err(error) = resampler.finish(&mut output) {
-        let _ = sink.cancel().await;
-        return Err(AppError::Asr(format!(
-            "Native ASR capture resampler flush failed: {error}"
-        )));
-    }
-    pending.append(&mut output);
-    if let Err(error) = feed_all(sink, pending, on_update).await {
+    if let Err(error) = drain.await {
         let _ = sink.cancel().await;
         return Err(error);
     }
-    let result = sink.finish().await?;
-    Ok(Some(result))
-}
-
-async fn cancel_capture<S: NativeCaptureSink>(
-    sink: &mut S,
-) -> Result<Option<TranscriptionResult>, AppError> {
-    sink.cancel().await?;
-    Ok(None)
+    Ok(Some(sink.finish().await?))
 }

@@ -243,45 +243,22 @@ impl Default for HotkeyDiagnosticState {
     }
 }
 
+#[derive(Default)]
 pub struct EngineState {
     pub native_asr_owner: Arc<Mutex<()>>,
     pub funasr_process: Arc<Mutex<Option<FunasrProcess>>>,
-
     pub funasr_starting_process: Arc<parking_lot::Mutex<Option<StartingFunasrProcess>>>,
-
     pub funasr_lifecycle_op: Mutex<()>,
-
     pub engine_install_op: Mutex<()>,
-
     pub funasr_status_commit: Arc<parking_lot::Mutex<()>>,
     pub funasr_ready: Arc<AtomicBool>,
-
     funasr_starting_owner: AtomicU64,
-
     pub funasr_generation: Arc<AtomicU64>,
     pub download_task: Arc<Mutex<Option<DownloadTask>>>,
-
     pub inline_audio_transport: AtomicU8,
 }
 
-impl Default for EngineState {
-    fn default() -> Self {
-        Self {
-            native_asr_owner: Default::default(),
-            funasr_process: Default::default(),
-            funasr_starting_process: Default::default(),
-            funasr_lifecycle_op: Default::default(),
-            engine_install_op: Default::default(),
-            funasr_status_commit: Default::default(),
-            funasr_ready: Default::default(),
-            funasr_starting_owner: AtomicU64::new(0),
-            funasr_generation: Arc::new(AtomicU64::new(0)),
-            download_task: Default::default(),
-            inline_audio_transport: AtomicU8::new(0),
-        }
-    }
-}
-
+#[derive(Default)]
 pub struct RecordingState {
     pub recording: Arc<parking_lot::Mutex<Option<RecordingSlot>>>,
     recording_snapshot: Arc<parking_lot::Mutex<Option<RecordingSnapshot>>>,
@@ -296,25 +273,6 @@ pub struct RecordingState {
     pub microphone_level_monitor: Arc<parking_lot::Mutex<Option<MicrophoneLevelMonitor>>>,
     pub microphone_level_monitor_generation: AtomicU64,
     pub subtitle_show_gen: AtomicU64,
-}
-
-impl Default for RecordingState {
-    fn default() -> Self {
-        Self {
-            recording: Default::default(),
-            recording_snapshot: Default::default(),
-            snapshot_revision: AtomicU64::new(0),
-            subtitle_window_op: Default::default(),
-            session_counter: AtomicU64::new(0),
-            pending_paste: Default::default(),
-            paste_dispatch: Default::default(),
-            dictation_polish_cancel: Default::default(),
-            selected_input_device_name: Default::default(),
-            microphone_level_monitor: Default::default(),
-            microphone_level_monitor_generation: AtomicU64::new(0),
-            subtitle_show_gen: AtomicU64::new(0),
-        }
-    }
 }
 
 impl RecordingState {

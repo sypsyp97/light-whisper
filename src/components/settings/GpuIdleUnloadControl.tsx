@@ -4,11 +4,7 @@ import { toast } from "sonner";
 import { getGpuIdleSeconds, setGpuIdleSeconds } from "@/api/tauri";
 import { SettingsReveal } from "./SettingsReveal";
 import { useDebouncedCallback } from "@/hooks/useDebouncedCallback";
-import {
-  GPU_IDLE_OFF_SECONDS,
-  GPU_IDLE_SUGGESTED_SECONDS,
-  normalizeGpuIdleSeconds,
-} from "@/lib/gpuIdle";
+import { GPU_IDLE_OFF_SECONDS, GPU_IDLE_SUGGESTED_SECONDS, normalizeGpuIdleSeconds } from "@/lib/gpuIdle";
 
 export default function GpuIdleUnloadControl() {
   const { t } = useTranslation();
@@ -22,20 +18,14 @@ export default function GpuIdleUnloadControl() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getGpuIdleSeconds(), getGpuIdleSeconds(true)])
-      .then(([value, remembered]) => {
-        if (cancelled || edited.current) return;
-        const next = normalizeGpuIdleSeconds(value);
-        setSeconds(next);
-        rememberedTimeout.current = next || normalizeGpuIdleSeconds(remembered) || GPU_IDLE_SUGGESTED_SECONDS;
-        setDraft(String(rememberedTimeout.current));
-      })
-      .catch(() => {
-
-      });
-    return () => {
-      cancelled = true;
-    };
+    Promise.all([getGpuIdleSeconds(), getGpuIdleSeconds(true)]).then(([value, remembered]) => {
+      if (cancelled || edited.current) return;
+      const next = normalizeGpuIdleSeconds(value);
+      setSeconds(next);
+      rememberedTimeout.current = next || normalizeGpuIdleSeconds(remembered) || GPU_IDLE_SUGGESTED_SECONDS;
+      setDraft(String(rememberedTimeout.current));
+    }).catch(() => {});
+    return () => { cancelled = true; };
   }, []);
 
   const persist = async (next: number) => {
@@ -52,23 +42,12 @@ export default function GpuIdleUnloadControl() {
       setSeconds(saved);
       rememberedTimeout.current = saved || timeoutToSave;
       setDraft(String(rememberedTimeout.current));
-    } catch {
-      toast.error(t("settings.gpuIdleSaveFailed"));
-    } finally {
-      pending.current = false;
-      setSaving(false);
-    }
+    } catch { toast.error(t("settings.gpuIdleSaveFailed")); }
+    finally { pending.current = false; setSaving(false); }
   };
   const saveDraft = useDebouncedCallback(persist, 600, { onUnmount: "flush" });
-
   const enabled = seconds > 0;
-
-  const commitDraft = () => {
-    saveDraft.cancel();
-    const parsed = normalizeGpuIdleSeconds(draft);
-    if (parsed === seconds) return;
-    void persist(parsed);
-  };
+  const clearPointer = () => { togglePointerDown.current = false; };
 
   return (
     <div className="settings-inline-panel" style={{ marginTop: 8 }}>
@@ -79,22 +58,13 @@ export default function GpuIdleUnloadControl() {
             <span className="settings-hint" style={{ margin: 0 }}>{t("settings.gpuIdleDesc")}</span>
           </div>
           <button
-            type="button"
-            role="switch"
-            aria-checked={enabled}
-            aria-label={t("settings.gpuIdleTitle")}
-            disabled={saving}
-            onPointerDown={(event) => { togglePointerDown.current = event.button === 0; }}
-            onPointerUp={() => { togglePointerDown.current = false; }}
-            onPointerCancel={() => { togglePointerDown.current = false; }}
-            onBlur={() => { togglePointerDown.current = false; }}
+            type="button" role="switch" aria-checked={enabled} aria-label={t("settings.gpuIdleTitle")}
+            disabled={saving} className="toggle-switch" style={{ flexShrink: 0 }}
+            onPointerDown={(e) => { togglePointerDown.current = e.button === 0; }}
+            onPointerUp={clearPointer} onPointerCancel={clearPointer} onBlur={clearPointer}
             onClick={() => {
               saveDraft.cancel();
               void persist(enabled ? GPU_IDLE_OFF_SECONDS : normalizeGpuIdleSeconds(draft) || GPU_IDLE_SUGGESTED_SECONDS);
-            }}
-            className="toggle-switch"
-            style={{
-              flexShrink: 0,
             }}
           >
             <div className="toggle-knob" />
@@ -104,36 +74,27 @@ export default function GpuIdleUnloadControl() {
           <label className="settings-column" style={{ gap: 4 }}>
             <span className="settings-option-desc">{t("settings.gpuIdleSeconds")}</span>
             <input
-              className="settings-input"
-              type="text"
-              inputMode="numeric"
-              autoComplete="off"
-              spellCheck={false}
-              aria-label={t("settings.gpuIdleSeconds")}
-              value={draft}
-              disabled={saving || !enabled}
-              onChange={(event) => {
+              className="settings-input" type="text" inputMode="numeric" autoComplete="off" spellCheck={false}
+              aria-label={t("settings.gpuIdleSeconds")} value={draft} disabled={saving || !enabled} style={{ maxWidth: 140 }}
+              onChange={(e) => {
                 edited.current = true;
-                const value = event.target.value;
+                const value = e.target.value;
                 setDraft(value);
                 saveDraft.cancel();
                 if (value.trim() && Number.isFinite(Number(value)) && Number(value) >= 0) {
                   saveDraft.schedule(normalizeGpuIdleSeconds(value));
                 }
               }}
-              onBlur={(event) => {
-
-                const switchClick = togglePointerDown.current
-                  && event.relatedTarget?.getAttribute("role") === "switch";
+              onBlur={(e) => {
+                const switchClick = togglePointerDown.current && e.relatedTarget?.getAttribute("role") === "switch";
                 togglePointerDown.current = false;
-                if (!switchClick) commitDraft();
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.currentTarget.blur();
+                if (!switchClick) {
+                  saveDraft.cancel();
+                  const parsed = normalizeGpuIdleSeconds(draft);
+                  if (parsed !== seconds) void persist(parsed);
                 }
               }}
-              style={{ maxWidth: 140 }}
+              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
             />
           </label>
         </SettingsReveal>

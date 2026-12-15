@@ -69,13 +69,7 @@ pub const ALIBABA_FALLBACK_MODEL_IDS: &[&str] = &[
 
 pub fn is_asr_capable_model_id(id: &str) -> bool {
     let id = id.to_ascii_lowercase();
-    let looks_asr =
-        id.contains("asr") || id.contains("omni") || id.contains("audio") || id.contains("stt");
-    if !looks_asr {
-        return false;
-    }
-
-    const BLOCK_SUBSTR: &[&str] = &[
+    const BLOCK: &[&str] = &[
         "realtime",
         "tts",
         "embedding",
@@ -88,14 +82,12 @@ pub fn is_asr_capable_model_id(id: &str) -> bool {
         "image",
         "video-gen",
     ];
-    if BLOCK_SUBSTR.iter().any(|b| id.contains(b)) {
-        return false;
-    }
-
-    if id.contains("-vl-") || id.ends_with("-vl") {
-        return false;
-    }
-    true
+    ["asr", "omni", "audio", "stt"]
+        .iter()
+        .any(|k| id.contains(k))
+        && !BLOCK.iter().any(|b| id.contains(b))
+        && !id.contains("-vl-")
+        && !id.ends_with("-vl")
 }
 
 pub fn alibaba_model_uses_omni_chat(model: &str) -> bool {
@@ -111,21 +103,20 @@ fn engine_json_object_or_empty(value: serde_json::Value) -> serde_json::Value {
 }
 
 fn read_engine_json() -> serde_json::Value {
-    let path = get_engine_config_path();
-    match std::fs::read_to_string(path) {
-        Ok(data) => match serde_json::from_str::<serde_json::Value>(&data) {
-            Ok(value) => {
-                if !value.is_object() {
-                    log::warn!("engine.json 是有效 JSON 但不是对象，已按空配置处理");
-                }
-                engine_json_object_or_empty(value)
+    let Ok(data) = std::fs::read_to_string(get_engine_config_path()) else {
+        return serde_json::json!({});
+    };
+    match serde_json::from_str::<serde_json::Value>(&data) {
+        Ok(v) => {
+            if !v.is_object() {
+                log::warn!("engine.json 是有效 JSON 但不是对象，已按空配置处理");
             }
-            Err(err) => {
-                log::warn!("engine.json 解析失败，已按空配置处理: {}", err);
-                serde_json::json!({})
-            }
-        },
-        Err(_) => serde_json::json!({}),
+            engine_json_object_or_empty(v)
+        }
+        Err(err) => {
+            log::warn!("engine.json 解析失败，已按空配置处理: {err}");
+            serde_json::json!({})
+        }
     }
 }
 
@@ -135,19 +126,21 @@ fn replace_file_atomic(from: &Path, to: &Path) -> Result<(), std::io::Error> {
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     };
-
-    let mut from_wide: Vec<u16> = from.as_os_str().encode_wide().collect();
-    let mut to_wide: Vec<u16> = to.as_os_str().encode_wide().collect();
-    from_wide.push(0);
-    to_wide.push(0);
-    let ok = unsafe {
+    let wide = |p: &Path| {
+        p.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<u16>>()
+    };
+    let (fw, tw) = (wide(from), wide(to));
+    if unsafe {
         MoveFileExW(
-            from_wide.as_ptr(),
-            to_wide.as_ptr(),
+            fw.as_ptr(),
+            tw.as_ptr(),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
         )
-    };
-    if ok == 0 {
+    } == 0
+    {
         Err(std::io::Error::last_os_error())
     } else {
         Ok(())
@@ -161,61 +154,57 @@ fn replace_file_atomic(from: &Path, to: &Path) -> Result<(), std::io::Error> {
 
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), std::io::Error> {
     use std::io::Write;
-
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(1);
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = path
+    let name = path
         .file_name()
-        .and_then(|name| name.to_str())
+        .and_then(|n| n.to_str())
         .unwrap_or("atomic");
-    let tmp_path = parent.join(format!(
-        ".{}.{}.{}.tmp",
-        file_name,
+    let tmp = parent.join(format!(
+        ".{name}.{}.{}.tmp",
         std::process::id(),
-        ATOMIC_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-
-    let write_result = (|| -> Result<(), std::io::Error> {
-        let mut file = std::fs::OpenOptions::new()
+    let res = (|| -> Result<(), std::io::Error> {
+        let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(data)?;
-        file.sync_all()?;
-        replace_file_atomic(&tmp_path, path)
+            .open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        replace_file_atomic(&tmp, path)
     })();
-
-    if write_result.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    write_result
+    res
 }
 
 fn write_engine_json(obj: &serde_json::Value) -> Result<(), std::io::Error> {
-    let config_path = get_engine_config_path();
-    let serialized = serde_json::to_string_pretty(obj).map_err(|e| {
+    let s = serde_json::to_string_pretty(obj).map_err(|e| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("序列化配置失败: {}", e),
+            format!("序列化配置失败: {e}"),
         )
     })?;
-    atomic_write(&config_path, serialized.as_bytes())
+    atomic_write(&get_engine_config_path(), s.as_bytes())
 }
 
 fn read_region_field(field: &str) -> String {
-    match read_engine_json().get(field).and_then(|v| v.as_str()) {
-        Some("domestic") => "domestic".to_string(),
-        _ => "international".to_string(),
+    if read_engine_json().get(field).and_then(|v| v.as_str()) == Some("domestic") {
+        "domestic"
+    } else {
+        "international"
     }
+    .to_string()
 }
 
 pub fn read_glm_region() -> String {
     read_region_field("glm_endpoint")
 }
-
 pub fn read_alibaba_region() -> String {
     read_region_field("alibaba_region")
 }
@@ -224,37 +213,44 @@ pub fn read_alibaba_model() -> String {
     read_engine_json()
         .get("alibaba_model")
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| ALIBABA_DEFAULT_MODEL.to_string())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ALIBABA_DEFAULT_MODEL)
+        .to_string()
 }
 
 pub fn read_online_asr_region() -> String {
-    match read_engine_config().as_str() {
-        "alibaba-asr" => read_alibaba_region(),
-        _ => read_glm_region(),
+    if read_engine_config() == "alibaba-asr" {
+        read_alibaba_region()
+    } else {
+        read_glm_region()
     }
 }
 
 pub fn read_online_asr_endpoint() -> String {
-    match read_engine_config().as_str() {
-        "alibaba-asr" => read_alibaba_endpoint(),
-        _ => read_glm_endpoint(),
+    if read_engine_config() == "alibaba-asr" {
+        read_alibaba_endpoint()
+    } else {
+        read_glm_endpoint()
     }
 }
 
 pub fn read_glm_endpoint() -> String {
-    match read_glm_region().as_str() {
-        "domestic" => GLM_ENDPOINT_DOMESTIC.to_string(),
-        _ => GLM_ENDPOINT_INTERNATIONAL.to_string(),
+    if read_glm_region() == "domestic" {
+        GLM_ENDPOINT_DOMESTIC
+    } else {
+        GLM_ENDPOINT_INTERNATIONAL
     }
+    .to_string()
 }
 
 pub fn read_alibaba_endpoint() -> String {
-    match read_alibaba_region().as_str() {
-        "domestic" => ALIBABA_ENDPOINT_DOMESTIC.to_string(),
-        _ => ALIBABA_ENDPOINT_INTERNATIONAL.to_string(),
+    if read_alibaba_region() == "domestic" {
+        ALIBABA_ENDPOINT_DOMESTIC
+    } else {
+        ALIBABA_ENDPOINT_INTERNATIONAL
     }
+    .to_string()
 }
 
 fn update_engine_json(update: impl FnOnce(&mut serde_json::Value)) -> Result<(), std::io::Error> {
@@ -272,60 +268,46 @@ fn update_engine_json_field(key: &str, value: &str) -> Result<(), std::io::Error
 pub fn write_glm_region(region: &str) -> Result<(), std::io::Error> {
     update_engine_json_field("glm_endpoint", region)
 }
-
 pub fn write_alibaba_region(region: &str) -> Result<(), std::io::Error> {
     update_engine_json_field("alibaba_region", region)
 }
-
 pub fn write_alibaba_model(model: &str) -> Result<(), std::io::Error> {
     update_engine_json_field("alibaba_model", model)
 }
 
 pub fn write_online_asr_endpoint(region: &str) -> Result<(), std::io::Error> {
-    match read_engine_config().as_str() {
-        "alibaba-asr" => write_alibaba_region(region),
-        _ => write_glm_region(region),
+    if read_engine_config() == "alibaba-asr" {
+        write_alibaba_region(region)
+    } else {
+        write_glm_region(region)
     }
 }
 
 pub fn get_engine_exe_path(_app: &tauri::AppHandle) -> Option<PathBuf> {
-    let data_engine = get_data_dir().join("engine").join("engine.exe");
-    if data_engine.exists() {
-        return Some(data_engine);
-    }
-    None
+    let p = get_engine_dir().join("engine.exe");
+    p.exists().then_some(p)
 }
 
 pub fn get_resource_engine_exe_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    if let Ok(resource_dir) = app.path().resource_dir() {
-        let resource_engine = resource_dir
-            .join("resources")
-            .join("engine")
-            .join("engine.exe");
-        if resource_engine.exists() {
-            return Some(resource_engine);
-        }
-    }
-    None
+    let p = app
+        .path()
+        .resource_dir()
+        .ok()?
+        .join("resources/engine/engine.exe");
+    p.exists().then_some(p)
 }
 
 pub fn get_engine_archive_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    if let Ok(resource_dir) = app.path().resource_dir() {
-        let resources_dir = resource_dir.join("resources");
-        for filename in ["engine.tar.xz", "engine.zip"] {
-            let archive = resources_dir.join(filename);
-            if archive.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-                return Some(archive);
-            }
-        }
-    }
-    None
+    let dir = app.path().resource_dir().ok()?.join("resources");
+    ["engine.tar.xz", "engine.zip"]
+        .into_iter()
+        .map(|f| dir.join(f))
+        .find(|p| p.metadata().is_ok_and(|m| m.len() > 0))
 }
 
 pub fn get_engine_dir() -> PathBuf {
     get_data_dir().join("engine")
 }
-
 pub fn write_engine_config(engine: &str) -> Result<(), std::io::Error> {
     update_engine_json_field("engine", engine)
 }
@@ -333,15 +315,12 @@ pub fn write_engine_config(engine: &str) -> Result<(), std::io::Error> {
 pub const MAX_GPU_IDLE_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 pub fn parse_gpu_idle_seconds(value: Option<&serde_json::Value>) -> u64 {
-    let Some(value) = value else {
-        return 0;
-    };
-    let seconds = match value {
-        serde_json::Value::Number(number) => number.as_u64().unwrap_or(0),
-        serde_json::Value::String(text) => text.trim().parse::<u64>().unwrap_or(0),
+    match value {
+        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
         _ => 0,
-    };
-    seconds.min(MAX_GPU_IDLE_SECONDS)
+    }
+    .min(MAX_GPU_IDLE_SECONDS)
 }
 
 pub fn read_gpu_idle_seconds() -> u64 {
@@ -356,15 +335,13 @@ pub fn read_audio_processing_enabled() -> bool {
 }
 
 pub fn write_audio_processing_enabled(enabled: bool) -> Result<(), std::io::Error> {
-    update_engine_json(|config| {
-        config["audio_processing_enabled"] = serde_json::json!(enabled);
-    })
+    update_engine_json(|config| config["audio_processing_enabled"] = serde_json::json!(enabled))
 }
 
 fn gpu_idle_timeout_from_config(config: &serde_json::Value) -> u64 {
-    let remembered = parse_gpu_idle_seconds(config.get("gpu_idle_timeout_seconds"));
-    if remembered > 0 {
-        remembered
+    let r = parse_gpu_idle_seconds(config.get("gpu_idle_timeout_seconds"));
+    if r > 0 {
+        r
     } else {
         parse_gpu_idle_seconds(config.get("gpu_idle_seconds"))
     }
@@ -381,7 +358,7 @@ pub fn write_gpu_idle_seconds(
     let seconds = seconds.min(MAX_GPU_IDLE_SECONDS);
     update_engine_json(|obj| {
         let remembered = timeout_seconds
-            .filter(|value| *value > 0)
+            .filter(|v| *v > 0)
             .unwrap_or_else(|| {
                 if seconds > 0 {
                     seconds
@@ -405,7 +382,7 @@ pub fn read_models_dir() -> Option<String> {
         .get("models_dir")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+        .map(str::to_string)
 }
 
 pub fn write_models_dir(dir: Option<&str>) -> Result<(), std::io::Error> {
@@ -427,20 +404,18 @@ pub fn write_models_dir(dir: Option<&str>) -> Result<(), std::io::Error> {
 }
 
 pub fn get_default_models_dir() -> PathBuf {
-    if let Ok(hf_home) = std::env::var("HF_HOME") {
-        return PathBuf::from(hf_home).join("hub");
+    if let Ok(hf) = std::env::var("HF_HOME") {
+        return PathBuf::from(hf).join("hub");
     }
-    if let Some(home) = dirs::home_dir() {
-        return home.join(".cache").join("huggingface").join("hub");
-    }
-    PathBuf::from(".cache").join("huggingface").join("hub")
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join(".cache/huggingface/hub")
 }
 
 pub fn get_effective_models_dir() -> PathBuf {
-    if let Some(custom) = read_models_dir() {
-        return PathBuf::from(custom);
-    }
-    get_default_models_dir()
+    read_models_dir()
+        .map(PathBuf::from)
+        .unwrap_or_else(get_default_models_dir)
 }
 
 #[cfg(test)]

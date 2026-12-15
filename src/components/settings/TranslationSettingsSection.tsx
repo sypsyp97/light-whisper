@@ -4,27 +4,16 @@ import Kbd from "@/components/Kbd";
 import TranslationLanguagePicker from "@/components/settings/TranslationLanguagePicker";
 import { useExclusivePicker } from "@/hooks/useExclusivePicker";
 
-interface HotkeyCaptureController {
-  capturing: boolean;
-  saving: boolean;
-  startCapture: () => void;
-  cancelCapture: () => void;
-}
-
 interface TranslationSettingsSectionProps {
   target: string | null;
   hotkeyDisplay: string;
-  hotkeyCapture: HotkeyCaptureController;
+  hotkeyCapture: { capturing: boolean; saving: boolean; startCapture: () => void; cancelCapture: () => void };
   onClearHotkey: () => void;
   onSelectTarget: (target: string | null) => Promise<void>;
 }
 
 export default function TranslationSettingsSection({
-  target,
-  hotkeyDisplay,
-  hotkeyCapture,
-  onClearHotkey,
-  onSelectTarget,
+  target, hotkeyDisplay, hotkeyCapture, onClearHotkey, onSelectTarget,
 }: TranslationSettingsSectionProps) {
   const { t } = useTranslation();
   const picker = useExclusivePicker<"translationLanguage">();
@@ -38,22 +27,13 @@ export default function TranslationSettingsSection({
       <div className="settings-column translation-settings">
         <div className="settings-row translation-hotkey-row">
           <button
-            className="theme-btn hotkey-capture-btn"
-            onClick={hotkeyCapture.startCapture}
-            disabled={hotkeyCapture.saving}
-            data-capturing={hotkeyCapture.capturing}
+            className="theme-btn hotkey-capture-btn" onClick={hotkeyCapture.startCapture}
+            disabled={hotkeyCapture.saving} data-capturing={hotkeyCapture.capturing}
           >
-            {hotkeyCapture.capturing
-              ? t("settings.pressTranslationHotkey")
-              : hotkeyDisplay
-                ? <Kbd combo={hotkeyDisplay} />
-                : t("settings.noTranslationHotkey")}
+            {hotkeyCapture.capturing ? t("settings.pressTranslationHotkey")
+              : hotkeyDisplay ? <Kbd combo={hotkeyDisplay} /> : t("settings.noTranslationHotkey")}
           </button>
-          <button
-            className="btn-ghost translation-clear-button"
-            onClick={onClearHotkey}
-            disabled={hotkeyCapture.saving}
-          >
+          <button className="btn-ghost translation-clear-button" onClick={onClearHotkey} disabled={hotkeyCapture.saving}>
             {t("common.clear")}
           </button>
         </div>
@@ -61,9 +41,7 @@ export default function TranslationSettingsSection({
         <div className="settings-column" style={{ gap: 4 }}>
           <span className="settings-option-desc">{t("settings.translationTargetLanguage")}</span>
           <TranslationLanguagePicker
-            value={target}
-            ariaLabel={t("settings.translationTargetLanguage")}
-            allowOff
+            value={target} ariaLabel={t("settings.translationTargetLanguage")} allowOff
             control={{
               open: picker.isOpen("translationLanguage"),
               expanded: picker.isExpanded("translationLanguage"),
@@ -72,7 +50,7 @@ export default function TranslationSettingsSection({
               setRef: picker.setRef("translationLanguage"),
               popoverClassName: picker.popoverClass("translationLanguage"),
             }}
-            onSelect={(nextTarget) => { void onSelectTarget(nextTarget); }}
+            onSelect={(next) => { void onSelectTarget(next); }}
           />
         </div>
       </div>

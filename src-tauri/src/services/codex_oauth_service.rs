@@ -1,16 +1,22 @@
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
-use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
-use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use tauri_plugin_keyring::KeyringExt;
+
+#[cfg(test)]
 use tokio::io::AsyncWriteExt;
+#[cfg(test)]
 use tokio::net::TcpListener;
 
+use super::oauth_callback::{
+    self as oauth, callback_html, decode_jwt_claims, decode_prefixed, deserialize_interval_secs,
+    encode_prefixed, form_encode, generate_pkce_pair, generate_state, is_expiring,
+    is_reauth_error_code, now_ms, oauth_error_code, post_form_json, respond_with_html,
+    CallbackListeners, OAuthCallback, OAuthTokenResponse as TokenResponse, OAUTH_TIMEOUT_SECS,
+    TOKEN_HTTP_TIMEOUT,
+};
 use crate::services::grok_build_oauth_service;
-use crate::services::llm_provider::KEYRING_SERVICE;
 use crate::state::oauth_session::OAuthOperation;
 use crate::state::user_profile::{LlmProviderConfig, OpenaiAuthMode, XaiAuthMode};
 use crate::state::AppState;
@@ -32,13 +38,11 @@ const DEFAULT_CALLBACK_PORT: u16 = 1455;
 const CALLBACK_PATH: &str = "/auth/callback";
 const SESSION_KEYRING_USER: &str = "openai-codex-oauth";
 const SESSION_REFRESH_TOKEN_KEYRING_USER: &str = "openai-codex-oauth-refresh-token";
-const OAUTH_TIMEOUT_SECS: u64 = 5 * 60;
-const REFRESH_SKEW_SECS: u64 = 60;
-
-const TOKEN_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const LABEL: &str = "Codex OAuth";
 const CHATGPT_BEARER_PREFIX: &str = "openai-codex-chatgpt:";
 const CHATGPT_PLAN_PREFIX: &str = "openai-chatgpt-plan:";
 const OAUTH_API_KEY_PREFIX: &str = "openai-codex-oauth-api-key:";
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct OpenaiCodexOauthSession {
     #[serde(default)]
@@ -75,28 +79,6 @@ pub struct OpenaiCodexOauthDeviceCodeChallenge {
     pub interval_secs: u64,
 }
 
-fn device_challenge_binding(challenge: &OpenaiCodexOauthDeviceCodeChallenge) -> String {
-    format!("{}\0{}", challenge.device_auth_id, challenge.user_code)
-}
-
-#[derive(Debug, Deserialize)]
-struct TokenResponse {
-    #[serde(default)]
-    scope: Option<String>,
-    #[serde(default)]
-    id_token: Option<String>,
-    access_token: String,
-    #[serde(default)]
-    refresh_token: Option<String>,
-    #[serde(default)]
-    expires_in: Option<u64>,
-}
-
-#[derive(Debug, Serialize)]
-struct DeviceCodeRequest {
-    client_id: String,
-}
-
 #[derive(Debug, Deserialize)]
 struct DeviceCodeResponse {
     device_auth_id: String,
@@ -104,12 +86,6 @@ struct DeviceCodeResponse {
     user_code: String,
     #[serde(default, deserialize_with = "deserialize_interval_secs")]
     interval: u64,
-}
-
-#[derive(Debug, Serialize)]
-struct DeviceCodePollRequest {
-    device_auth_id: String,
-    user_code: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,13 +120,6 @@ struct AuthClaims {
     chatgpt_plan_type: Option<String>,
 }
 
-#[derive(Debug)]
-struct OAuthCallback {
-    code: String,
-    client_id: Option<String>,
-    stream: tokio::net::TcpStream,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatgptBearerToken {
     pub access_token: String,
@@ -169,330 +138,6 @@ struct PersistedOpenaiCodexOauthSession {
     pub plan_type: Option<String>,
 }
 
-struct CallbackListeners {
-    ipv4: TcpListener,
-    ipv6: Option<TcpListener>,
-    port: u16,
-}
-
-fn deserialize_interval_secs<'de, D>(deserializer: D) -> Result<u64, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    match value {
-        serde_json::Value::Number(number) => number
-            .as_u64()
-            .ok_or_else(|| de::Error::custom("interval must be a positive integer")),
-        serde_json::Value::String(value) => value
-            .trim()
-            .parse::<u64>()
-            .map_err(|err| de::Error::custom(format!("invalid interval: {err}"))),
-        serde_json::Value::Null => Ok(0),
-        _ => Err(de::Error::custom("interval must be a string or number")),
-    }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
-fn make_status(session: Option<&OpenaiCodexOauthSession>) -> OpenaiCodexOauthStatus {
-    if let Some(session) = session {
-        return OpenaiCodexOauthStatus {
-            client_id: session.registration.as_ref().map(|r| r.client_id.clone()),
-            plan_usage_enabled: session
-                .registration
-                .as_ref()
-                .is_none_or(|r| r.plan_usage_enabled()),
-            saved_accounts: chatgpt_sign_in::saved_accounts(),
-            logged_in: true,
-            email: session.email.clone(),
-            plan_type: session.plan_type.clone(),
-            account_id: session.account_id.clone(),
-            expires_at_ms: session.expires_at_ms,
-        };
-    }
-
-    OpenaiCodexOauthStatus {
-        saved_accounts: chatgpt_sign_in::saved_accounts(),
-        ..Default::default()
-    }
-}
-
-fn session_meta_path() -> std::path::PathBuf {
-    paths::get_data_dir().join("openai_codex_oauth_session.json")
-}
-
-fn read_session_meta_at(
-    path: &std::path::Path,
-) -> Result<Option<PersistedOpenaiCodexOauthSession>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) => {
-            let value: serde_json::Value = serde_json::from_str(&raw)
-                .map_err(|_| "读取 Codex OAuth 元数据失败".to_string())?;
-            let object = value
-                .as_object()
-                .ok_or_else(|| "读取 Codex OAuth 元数据失败".to_string())?;
-            if !object.keys().any(|key| {
-                matches!(
-                    key.as_str(),
-                    "logged_out" | "expires_at_ms" | "account_id" | "email" | "plan_type"
-                )
-            }) {
-                return Err("读取 Codex OAuth 元数据失败".to_string());
-            }
-            serde_json::from_value(value)
-                .map(Some)
-                .map_err(|_| "读取 Codex OAuth 元数据失败".to_string())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err("读取 Codex OAuth 元数据失败".to_string()),
-    }
-}
-
-fn read_session_meta() -> Result<Option<PersistedOpenaiCodexOauthSession>, String> {
-    read_session_meta_at(&session_meta_path())
-}
-
-fn write_metadata_at(
-    path: &std::path::Path,
-    metadata: &PersistedOpenaiCodexOauthSession,
-) -> Result<(), String> {
-    let raw =
-        serde_json::to_vec(metadata).map_err(|_| "序列化 Codex OAuth 元数据失败".to_string())?;
-    paths::atomic_write(path, &raw).map_err(|_| "保存 Codex OAuth 元数据失败".to_string())
-}
-
-fn write_session_meta(session: &OpenaiCodexOauthSession) -> Result<(), String> {
-    let persisted = PersistedOpenaiCodexOauthSession {
-        registration: session.registration.clone(),
-        logged_out: false,
-        expires_at_ms: session.expires_at_ms,
-        account_id: session.account_id.clone(),
-        email: session.email.clone(),
-        plan_type: session.plan_type.clone(),
-    };
-    write_metadata_at(&session_meta_path(), &persisted)
-}
-
-fn write_logout_tombstone() -> Result<(), String> {
-    let metadata = PersistedOpenaiCodexOauthSession {
-        logged_out: true,
-        ..Default::default()
-    };
-    write_metadata_at(&session_meta_path(), &metadata)
-}
-
-fn load_session_from_storage(app_handle: &tauri::AppHandle) -> Option<OpenaiCodexOauthSession> {
-    let meta = match read_session_meta() {
-        Ok(meta) => meta,
-        Err(_) => {
-            log::warn!("忽略不可读的 Codex OAuth 元数据");
-            return None;
-        }
-    };
-    if meta.as_ref().is_some_and(|meta| meta.logged_out) {
-        return None;
-    }
-    let refresh_token = app_handle
-        .keyring()
-        .get_password(KEYRING_SERVICE, SESSION_REFRESH_TOKEN_KEYRING_USER)
-        .ok()
-        .flatten()
-        .filter(|value| !value.trim().is_empty());
-
-    if let (Some(meta), Some(refresh_token)) = (meta.as_ref(), refresh_token) {
-        return Some(OpenaiCodexOauthSession {
-            registration: meta.registration.clone(),
-            id_token: String::new(),
-            access_token: String::new(),
-            refresh_token,
-            api_key: String::new(),
-            expires_at_ms: meta.expires_at_ms,
-            account_id: meta.account_id.clone(),
-            email: meta.email.clone(),
-            plan_type: meta.plan_type.clone(),
-        });
-    }
-
-    app_handle
-        .keyring()
-        .get_password(KEYRING_SERVICE, SESSION_KEYRING_USER)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str::<OpenaiCodexOauthSession>(&raw).ok())
-        .filter(|session| {
-            !session.id_token.trim().is_empty()
-                && !session.access_token.trim().is_empty()
-                && !session.refresh_token.trim().is_empty()
-        })
-}
-
-fn save_session_to_storage(
-    app_handle: &tauri::AppHandle,
-    session: &OpenaiCodexOauthSession,
-) -> Result<(), String> {
-    write_logout_tombstone()?;
-    app_handle
-        .keyring()
-        .set_password(
-            KEYRING_SERVICE,
-            SESSION_REFRESH_TOKEN_KEYRING_USER,
-            &session.refresh_token,
-        )
-        .map_err(|_| "保存 Codex OAuth refresh token 失败".to_string())?;
-    delete_keyring_password(
-        app_handle,
-        SESSION_KEYRING_USER,
-        "删除 Codex OAuth legacy 会话",
-    )?;
-    if let Some(registration) = &session.registration {
-        chatgpt_sign_in::remember_account(registration)?;
-    }
-
-    write_session_meta(session)
-}
-
-fn delete_keyring_password(
-    app_handle: &tauri::AppHandle,
-    user: &str,
-    description: &str,
-) -> Result<(), String> {
-    match app_handle.keyring().delete_password(KEYRING_SERVICE, user) {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => Err(format!("{description} 失败")),
-    }
-}
-
-fn clear_session_from_storage(app_handle: &tauri::AppHandle) -> Result<(), String> {
-    let mut errors = Vec::new();
-    if let Err(error) = write_logout_tombstone() {
-        errors.push(error);
-    }
-    if let Err(error) = delete_keyring_password(
-        app_handle,
-        SESSION_KEYRING_USER,
-        "删除 Codex OAuth legacy 会话",
-    ) {
-        errors.push(error);
-    }
-    if let Err(error) = delete_keyring_password(
-        app_handle,
-        SESSION_REFRESH_TOKEN_KEYRING_USER,
-        "删除 Codex OAuth refresh token",
-    ) {
-        errors.push(error);
-    }
-    if errors.is_empty() {
-        match std::fs::remove_file(session_meta_path()) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => errors.push("删除 Codex OAuth 元数据失败".to_string()),
-        }
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("; "))
-    }
-}
-
-fn decode_jwt_claims(jwt: &str) -> Option<JwtClaims> {
-    let mut parts = jwt.split('.');
-    let (_header, payload, _signature) = match (parts.next(), parts.next(), parts.next()) {
-        (Some(h), Some(p), Some(s)) if !h.is_empty() && !p.is_empty() && !s.is_empty() => (h, p, s),
-        _ => return None,
-    };
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload)
-        .ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-fn enrich_session_from_tokens(
-    session: &mut OpenaiCodexOauthSession,
-    id_token_fallback: Option<&str>,
-) {
-    let claims = decode_jwt_claims(&session.id_token)
-        .or_else(|| id_token_fallback.and_then(decode_jwt_claims))
-        .or_else(|| decode_jwt_claims(&session.access_token));
-
-    if let Some(claims) = claims {
-        session.email = claims
-            .email
-            .or_else(|| claims.profile.and_then(|profile| profile.email));
-        if let Some(auth) = claims.auth {
-            session.account_id = auth
-                .chatgpt_account_id
-                .or_else(|| session.account_id.take());
-            session.plan_type = auth.chatgpt_plan_type.or_else(|| session.plan_type.take());
-        }
-        if session.expires_at_ms.is_none() {
-            session.expires_at_ms = claims.exp.map(|exp| exp.saturating_mul(1000));
-        }
-    }
-}
-
-fn generate_code_verifier() -> String {
-    OsRng
-        .sample_iter(&Alphanumeric)
-        .take(64)
-        .map(char::from)
-        .collect()
-}
-
-fn base64_url_encode(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
-pub(crate) fn encode_chatgpt_bearer_token(token: &ChatgptBearerToken) -> Option<String> {
-    let raw = serde_json::to_vec(token).ok()?;
-    Some(format!(
-        "{CHATGPT_BEARER_PREFIX}{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)
-    ))
-}
-
-pub fn decode_chatgpt_bearer_token(input: &str) -> Option<ChatgptBearerToken> {
-    let input = input.trim();
-    let payload = input
-        .strip_prefix(CHATGPT_BEARER_PREFIX)
-        .or_else(|| input.strip_prefix(CHATGPT_PLAN_PREFIX))?;
-    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload)
-        .ok()?;
-    serde_json::from_slice::<ChatgptBearerToken>(&raw).ok()
-}
-
-pub fn is_chatgpt_plan_auth(input: &str) -> bool {
-    input.trim().starts_with(CHATGPT_PLAN_PREFIX) && decode_chatgpt_bearer_token(input).is_some()
-}
-
-pub fn encode_oauth_api_key(api_key: &str) -> Option<String> {
-    let api_key = api_key.trim();
-    if api_key.is_empty() {
-        return None;
-    }
-
-    Some(format!("{OAUTH_API_KEY_PREFIX}{api_key}"))
-}
-
-pub fn decode_oauth_api_key(input: &str) -> Option<String> {
-    let payload = input.trim().strip_prefix(OAUTH_API_KEY_PREFIX)?;
-    if payload.trim().is_empty() {
-        return None;
-    }
-    Some(payload.to_string())
-}
-
-pub fn is_oauth_origin_auth(input: &str) -> bool {
-    decode_chatgpt_bearer_token(input).is_some() || decode_oauth_api_key(input).is_some()
-}
-
 pub struct ResolvedProviderAuth {
     pub api_key: String,
     pub chatgpt_token: Option<ChatgptBearerToken>,
@@ -505,6 +150,191 @@ impl ResolvedProviderAuth {
             chatgpt_token: None,
         }
     }
+}
+
+fn device_challenge_binding(challenge: &OpenaiCodexOauthDeviceCodeChallenge) -> String {
+    format!("{}\0{}", challenge.device_auth_id, challenge.user_code)
+}
+
+fn make_status(session: Option<&OpenaiCodexOauthSession>) -> OpenaiCodexOauthStatus {
+    let saved_accounts = chatgpt_sign_in::saved_accounts();
+    match session {
+        None => OpenaiCodexOauthStatus {
+            saved_accounts,
+            ..Default::default()
+        },
+        Some(s) => OpenaiCodexOauthStatus {
+            client_id: s.registration.as_ref().map(|r| r.client_id.clone()),
+            plan_usage_enabled: s
+                .registration
+                .as_ref()
+                .is_none_or(|r| r.plan_usage_enabled()),
+            saved_accounts,
+            logged_in: true,
+            email: s.email.clone(),
+            plan_type: s.plan_type.clone(),
+            account_id: s.account_id.clone(),
+            expires_at_ms: s.expires_at_ms,
+        },
+    }
+}
+
+fn session_meta_path() -> PathBuf {
+    paths::get_data_dir().join("openai_codex_oauth_session.json")
+}
+
+fn read_session_meta_at(path: &Path) -> Result<Option<PersistedOpenaiCodexOauthSession>, String> {
+    oauth::read_session_meta_at(path, LABEL)
+}
+
+fn write_metadata_at(
+    path: &Path,
+    metadata: &PersistedOpenaiCodexOauthSession,
+) -> Result<(), String> {
+    oauth::write_metadata_at(path, metadata, LABEL)
+}
+
+fn write_logout_tombstone() -> Result<(), String> {
+    write_metadata_at(
+        &session_meta_path(),
+        &PersistedOpenaiCodexOauthSession {
+            logged_out: true,
+            ..Default::default()
+        },
+    )
+}
+
+fn load_session_from_storage(app_handle: &tauri::AppHandle) -> Option<OpenaiCodexOauthSession> {
+    let meta = match read_session_meta_at(&session_meta_path()) {
+        Ok(m) => m,
+        Err(_) => {
+            log::warn!("忽略不可读的 {LABEL} 元数据");
+            return None;
+        }
+    };
+    if meta.as_ref().is_some_and(|m| m.logged_out) {
+        return None;
+    }
+    if let (Some(meta), Some(refresh_token)) = (
+        meta.as_ref(),
+        oauth::load_refresh_token(app_handle, SESSION_REFRESH_TOKEN_KEYRING_USER),
+    ) {
+        return Some(OpenaiCodexOauthSession {
+            registration: meta.registration.clone(),
+            refresh_token,
+            expires_at_ms: meta.expires_at_ms,
+            account_id: meta.account_id.clone(),
+            email: meta.email.clone(),
+            plan_type: meta.plan_type.clone(),
+            ..Default::default()
+        });
+    }
+    oauth::load_legacy_session::<OpenaiCodexOauthSession>(app_handle, SESSION_KEYRING_USER).filter(
+        |s| {
+            !s.id_token.trim().is_empty()
+                && !s.access_token.trim().is_empty()
+                && !s.refresh_token.trim().is_empty()
+        },
+    )
+}
+
+fn write_session_meta(s: &OpenaiCodexOauthSession) -> Result<(), String> {
+    write_metadata_at(
+        &session_meta_path(),
+        &PersistedOpenaiCodexOauthSession {
+            registration: s.registration.clone(),
+            logged_out: false,
+            expires_at_ms: s.expires_at_ms,
+            account_id: s.account_id.clone(),
+            email: s.email.clone(),
+            plan_type: s.plan_type.clone(),
+        },
+    )
+}
+
+fn save_session_to_storage(
+    app_handle: &tauri::AppHandle,
+    s: &OpenaiCodexOauthSession,
+) -> Result<(), String> {
+    write_logout_tombstone()?;
+    oauth::set_keyring_password(
+        app_handle,
+        SESSION_REFRESH_TOKEN_KEYRING_USER,
+        &s.refresh_token,
+        LABEL,
+    )?;
+    oauth::delete_keyring_password(
+        app_handle,
+        SESSION_KEYRING_USER,
+        &format!("删除 {LABEL} legacy 会话"),
+    )?;
+    if let Some(registration) = &s.registration {
+        chatgpt_sign_in::remember_account(registration)?;
+    }
+    write_session_meta(s)
+}
+
+fn clear_session_from_storage(app_handle: &tauri::AppHandle) -> Result<(), String> {
+    oauth::clear_session_storage(
+        app_handle,
+        &session_meta_path(),
+        SESSION_KEYRING_USER,
+        SESSION_REFRESH_TOKEN_KEYRING_USER,
+        LABEL,
+        write_logout_tombstone(),
+    )
+}
+
+fn enrich_session_from_tokens(session: &mut OpenaiCodexOauthSession) {
+    let claims = decode_jwt_claims::<JwtClaims>(&session.id_token)
+        .or_else(|| decode_jwt_claims(&session.access_token));
+    if let Some(c) = claims {
+        session.email = c.email.or_else(|| c.profile.and_then(|p| p.email));
+        if let Some(auth) = c.auth {
+            session.account_id = auth
+                .chatgpt_account_id
+                .or_else(|| session.account_id.take());
+            session.plan_type = auth.chatgpt_plan_type.or_else(|| session.plan_type.take());
+        }
+        if session.expires_at_ms.is_none() {
+            session.expires_at_ms = c.exp.map(|e| e.saturating_mul(1000));
+        }
+    }
+}
+
+pub(crate) fn encode_chatgpt_bearer_token(token: &ChatgptBearerToken) -> Option<String> {
+    let raw = serde_json::to_vec(token).ok()?;
+    Some(format!(
+        "{CHATGPT_BEARER_PREFIX}{}",
+        oauth::base64_url_encode(&raw)
+    ))
+}
+
+pub fn decode_chatgpt_bearer_token(input: &str) -> Option<ChatgptBearerToken> {
+    let input = input.trim();
+    let payload = input
+        .strip_prefix(CHATGPT_BEARER_PREFIX)
+        .or_else(|| input.strip_prefix(CHATGPT_PLAN_PREFIX))?;
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+pub fn is_chatgpt_plan_auth(input: &str) -> bool {
+    input.trim().starts_with(CHATGPT_PLAN_PREFIX) && decode_chatgpt_bearer_token(input).is_some()
+}
+
+pub fn encode_oauth_api_key(api_key: &str) -> Option<String> {
+    encode_prefixed(OAUTH_API_KEY_PREFIX, api_key)
+}
+
+pub fn decode_oauth_api_key(input: &str) -> Option<String> {
+    decode_prefixed(OAUTH_API_KEY_PREFIX, input)
+}
+
+pub fn is_oauth_origin_auth(input: &str) -> bool {
+    decode_chatgpt_bearer_token(input).is_some() || decode_oauth_api_key(input).is_some()
 }
 
 fn auth_from_openai_session(
@@ -526,8 +356,9 @@ fn auth_from_openai_session(
         let token = chatgpt_token
             .as_ref()
             .ok_or("ChatGPT 登录缺少 access token，请重新登录。")?;
-        let encoded = encode_chatgpt_bearer_token(token).ok_or("编码 ChatGPT 会话失败")?;
-        encoded.replacen(CHATGPT_BEARER_PREFIX, CHATGPT_PLAN_PREFIX, 1)
+        encode_chatgpt_bearer_token(token)
+            .ok_or("编码 ChatGPT 会话失败")?
+            .replacen(CHATGPT_BEARER_PREFIX, CHATGPT_PLAN_PREFIX, 1)
     } else if !session.api_key.trim().is_empty() {
         encode_oauth_api_key(&session.api_key)
             .ok_or_else(|| "包装 OpenAI OAuth API Key 失败".to_string())?
@@ -543,22 +374,6 @@ fn auth_from_openai_session(
     })
 }
 
-fn generate_pkce_pair() -> (String, String) {
-    let verifier = generate_code_verifier();
-    let mut hasher = Sha256::new();
-    hasher.update(verifier.as_bytes());
-    let challenge = base64_url_encode(&hasher.finalize());
-    (verifier, challenge)
-}
-
-fn generate_state() -> String {
-    let bytes = rand::thread_rng()
-        .sample_iter(&Alphanumeric)
-        .take(48)
-        .collect::<Vec<u8>>();
-    base64_url_encode(&bytes)
-}
-
 fn oauth_error_message(error_code: &str, error_description: Option<&str>) -> String {
     if error_code == "access_denied"
         && error_description
@@ -568,133 +383,14 @@ fn oauth_error_message(error_code: &str, error_description: Option<&str>) -> Str
     {
         return "当前 ChatGPT 工作区没有 Codex 权限，请联系管理员开通。".to_string();
     }
-
-    if let Some(description) = error_description.filter(|value| !value.trim().is_empty()) {
-        return format!("OpenAI Codex OAuth 登录失败: {description}");
+    match error_description.filter(|v| !v.trim().is_empty()) {
+        Some(desc) => format!("OpenAI Codex OAuth 登录失败: {desc}"),
+        None => format!("OpenAI Codex OAuth 登录失败: {error_code}"),
     }
-
-    format!("OpenAI Codex OAuth 登录失败: {error_code}")
-}
-
-fn html_escape(input: &str) -> String {
-    let mut escaped = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#39;"),
-            _ => escaped.push(ch),
-        }
-    }
-    escaped
-}
-
-fn callback_html(title: &str, message: &str, auto_close: bool) -> String {
-    let script = if auto_close {
-        "<script>setTimeout(() => window.close(), 1200)</script>"
-    } else {
-        ""
-    };
-    let title = html_escape(title);
-    let message = html_escape(message);
-    format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title><style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#111827;color:#f9fafb;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Helvetica Neue','Segoe UI','Microsoft YaHei UI',system-ui,sans-serif;font-weight:400;letter-spacing:-.008em;text-align:center}}h1{{margin:0;font-size:34px;line-height:1.2;font-weight:700;letter-spacing:-.02em}}p{{margin:0;font-size:21px;line-height:1.65;white-space:pre-wrap}}</style></head><body><div style=\"max-width:680px;padding:48px 32px;display:flex;flex-direction:column;align-items:center;gap:18px;\"><h1>{title}</h1><p>{message}</p></div>{script}</body></html>"
-    )
-}
-
-async fn respond_with_html(
-    stream: &mut tokio::net::TcpStream,
-    status_line: &str,
-    html: &str,
-) -> Result<(), String> {
-    let body = html.as_bytes();
-    let response = format!(
-        "HTTP/1.1 {status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream
-        .write_all(response.as_bytes())
-        .await
-        .map_err(|err| format!("写入 OAuth 回调响应失败: {err}"))?;
-    stream
-        .write_all(body)
-        .await
-        .map_err(|err| format!("写入 OAuth 回调响应体失败: {err}"))?;
-    stream
-        .flush()
-        .await
-        .map_err(|err| format!("刷新 OAuth 回调响应失败: {err}"))
-}
-
-fn is_ipv6_loopback_unavailable(err: &std::io::Error) -> bool {
-    matches!(
-        err.kind(),
-        std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported
-    ) || matches!(err.raw_os_error(), Some(10047) | Some(10049))
 }
 
 async fn bind_callback_listeners() -> Result<CallbackListeners, String> {
-    for preferred_port in [Some(DEFAULT_CALLBACK_PORT), None] {
-        for _attempt in 0..8 {
-            let ipv4 = match TcpListener::bind(("127.0.0.1", preferred_port.unwrap_or(0))).await {
-                Ok(listener) => listener,
-                Err(err)
-                    if err.kind() == std::io::ErrorKind::AddrInUse && preferred_port.is_some() =>
-                {
-                    break
-                }
-                Err(err) => return Err(format!("启动 OAuth IPv4 回调服务失败: {err}")),
-            };
-            let actual_port = ipv4
-                .local_addr()
-                .map_err(|err| format!("读取 OAuth 回调端口失败: {err}"))?
-                .port();
-
-            match TcpListener::bind(("::1", actual_port)).await {
-                Ok(ipv6) => {
-                    return Ok(CallbackListeners {
-                        ipv4,
-                        ipv6: Some(ipv6),
-                        port: actual_port,
-                    });
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
-                    drop(ipv4);
-                    continue;
-                }
-                Err(err) if is_ipv6_loopback_unavailable(&err) => {
-                    return Ok(CallbackListeners {
-                        ipv4,
-                        ipv6: None,
-                        port: actual_port,
-                    });
-                }
-                Err(err) => {
-                    return Err(format!("启动 OAuth IPv6 回调服务失败: {err}"));
-                }
-            }
-        }
-    }
-
-    Err("启动 OAuth 回调服务失败：无法同时占用本地回调端口。".to_string())
-}
-
-async fn accept_callback_connection(
-    listeners: &CallbackListeners,
-) -> Result<(tokio::net::TcpStream, std::net::SocketAddr), String> {
-    let CallbackListeners { ipv4, ipv6, .. } = listeners;
-    if let Some(ipv6) = ipv6 {
-        tokio::select! {
-            result = ipv4.accept() => result.map_err(|err| format!("接受 OpenAI OAuth IPv4 回调失败: {err}")),
-            result = ipv6.accept() => result.map_err(|err| format!("接受 OpenAI OAuth IPv6 回调失败: {err}")),
-        }
-    } else {
-        ipv4.accept()
-            .await
-            .map_err(|err| format!("接受 OpenAI OAuth 回调失败: {err}"))
-    }
+    CallbackListeners::bind_dual(DEFAULT_CALLBACK_PORT).await
 }
 
 async fn wait_for_callback(
@@ -714,67 +410,15 @@ async fn wait_for_callback_with_timeout(
     expected_state: String,
     timeout: Duration,
 ) -> Result<OAuthCallback, String> {
-    tokio::time::timeout(timeout, async {
-        loop {
-            let (mut stream, _) = accept_callback_connection(&listeners).await?;
-            let Some(url) = super::oauth_callback::read_callback_url(&mut stream).await else {
-                continue;
-            };
-
-            if url.path() != CALLBACK_PATH {
-                let html = callback_html("Invalid Callback", "Unexpected callback path.", false);
-                let _ = respond_with_html(&mut stream, "404 Not Found", &html).await;
-                continue;
-            }
-
-            let query = url
-                .query_pairs()
-                .into_owned()
-                .collect::<std::collections::HashMap<_, _>>();
-            let state = query.get("state").map(String::as_str).unwrap_or_default();
-            if state != expected_state {
-                let html = callback_html(
-                    "State Mismatch",
-                    "Login state does not match the original request.",
-                    false,
-                );
-                let _ = respond_with_html(&mut stream, "400 Bad Request", &html).await;
-                continue;
-            }
-
-            if let Some(error_code) = query.get("error") {
-                let message = oauth_error_message(
-                    error_code,
-                    query.get("error_description").map(String::as_str),
-                );
-                let html = callback_html("Authorization Failed", &message, false);
-                let _ = respond_with_html(&mut stream, "200 OK", &html).await;
-                return Err(message);
-            }
-
-            let Some(code) = query
-                .get("code")
-                .cloned()
-                .filter(|value| !value.trim().is_empty())
-            else {
-                let html = callback_html(
-                    "Missing Code",
-                    "Authorization code was not returned.",
-                    false,
-                );
-                let _ = respond_with_html(&mut stream, "400 Bad Request", &html).await;
-                continue;
-            };
-
-            return Ok(OAuthCallback {
-                code,
-                client_id: query.get("client_id").cloned(),
-                stream,
-            });
-        }
-    })
+    oauth::wait_for_callback_with_timeout(
+        listeners,
+        CALLBACK_PATH,
+        expected_state,
+        timeout,
+        "OpenAI OAuth",
+        oauth_error_message,
+    )
     .await
-    .map_err(|_| "等待 OpenAI OAuth 回调超时，请重试。".to_string())?
 }
 
 async fn exchange_code_for_tokens(
@@ -783,40 +427,21 @@ async fn exchange_code_for_tokens(
     redirect_uri: &str,
     code_verifier: &str,
 ) -> Result<TokenResponse, String> {
-    let response = client
-        .post(format!("{ISSUER}/oauth/token"))
-        .timeout(TOKEN_HTTP_TIMEOUT)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(
-            reqwest::Url::parse_with_params(
-                "http://localhost",
-                &[
-                    ("grant_type", "authorization_code"),
-                    ("code", code),
-                    ("redirect_uri", redirect_uri),
-                    ("client_id", CLIENT_ID),
-                    ("code_verifier", code_verifier),
-                ],
-            )
-            .map_err(|err| format!("构造 OAuth 授权码交换参数失败: {err}"))?
-            .query()
-            .unwrap_or_default()
-            .to_string(),
-        )
-        .send()
-        .await
-        .map_err(|err| format!("OAuth 授权码换 token 失败: {err}"))?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(format!("OAuth 授权码换 token 失败 {status}: {body}"));
-    }
-
-    response
-        .json::<TokenResponse>()
-        .await
-        .map_err(|err| format!("解析 OAuth token 响应失败: {err}"))
+    post_form_json(
+        client,
+        &format!("{ISSUER}/oauth/token"),
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+            ("client_id", CLIENT_ID),
+            ("code_verifier", code_verifier),
+        ],
+        "OAuth 授权码换 token 失败",
+        "解析 OAuth token 响应失败",
+        false,
+    )
+    .await
 }
 
 async fn request_device_code(
@@ -825,13 +450,10 @@ async fn request_device_code(
     let response = client
         .post(format!("{ISSUER}/api/accounts/deviceauth/usercode"))
         .timeout(TOKEN_HTTP_TIMEOUT)
-        .json(&DeviceCodeRequest {
-            client_id: CLIENT_ID.to_string(),
-        })
+        .json(&serde_json::json!({ "client_id": CLIENT_ID }))
         .send()
         .await
-        .map_err(|err| format!("请求 OpenAI Codex 设备码失败: {err}"))?;
-
+        .map_err(|e| format!("请求 OpenAI Codex 设备码失败: {e}"))?;
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
@@ -842,12 +464,10 @@ async fn request_device_code(
         }
         return Err(format!("请求 OpenAI Codex 设备码失败 {status}: {body}"));
     }
-
-    let payload = response
-        .json::<DeviceCodeResponse>()
+    let payload: DeviceCodeResponse = response
+        .json()
         .await
-        .map_err(|err| format!("解析 OpenAI Codex 设备码响应失败: {err}"))?;
-
+        .map_err(|e| format!("解析 OpenAI Codex 设备码响应失败: {e}"))?;
     Ok(OpenaiCodexOauthDeviceCodeChallenge {
         verification_url: format!("{ISSUER}/codex/device"),
         user_code: payload.user_code,
@@ -864,25 +484,23 @@ async fn poll_device_code_authorization(
     let max_wait = Duration::from_secs(15 * 60);
     let interval = Duration::from_secs(challenge.interval_secs.clamp(1, 30));
     let start = Instant::now();
-
     loop {
         let response = client
             .post(&url)
             .timeout(TOKEN_HTTP_TIMEOUT)
-            .json(&DeviceCodePollRequest {
-                device_auth_id: challenge.device_auth_id.clone(),
-                user_code: challenge.user_code.clone(),
-            })
+            .json(&serde_json::json!({
+                "device_auth_id": challenge.device_auth_id,
+                "user_code": challenge.user_code,
+            }))
             .send()
             .await
-            .map_err(|err| format!("轮询 OpenAI Codex 设备码授权失败: {err}"))?;
-
+            .map_err(|e| format!("轮询 OpenAI Codex 设备码授权失败: {e}"))?;
         let status = response.status();
         if status.is_success() {
-            let payload = response
-                .json::<DeviceCodeAuthorizationResponse>()
+            let payload: DeviceCodeAuthorizationResponse = response
+                .json()
                 .await
-                .map_err(|err| format!("解析 OpenAI Codex 设备码授权响应失败: {err}"))?;
+                .map_err(|e| format!("解析 OpenAI Codex 设备码授权响应失败: {e}"))?;
             if payload.authorization_code.trim().is_empty()
                 || payload.code_verifier.trim().is_empty()
             {
@@ -890,32 +508,19 @@ async fn poll_device_code_authorization(
             }
             return Ok(payload);
         }
-
-        if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::NOT_FOUND {
+        if matches!(
+            status,
+            reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
+        ) {
             if start.elapsed() >= max_wait {
                 return Err("OpenAI Codex 设备码登录超时，请重新开始登录。".to_string());
             }
-            let remaining = max_wait.saturating_sub(start.elapsed());
-            tokio::time::sleep(interval.min(remaining)).await;
+            tokio::time::sleep(interval.min(max_wait.saturating_sub(start.elapsed()))).await;
             continue;
         }
-
         let body = response.text().await.unwrap_or_default();
         return Err(format!("OpenAI Codex 设备码授权失败 {status}: {body}"));
     }
-}
-
-async fn refresh_tokens(
-    client: &reqwest::Client,
-    refresh_token: &str,
-) -> Result<TokenResponse, String> {
-    refresh_tokens_at(
-        client,
-        &format!("{ISSUER}/oauth/token"),
-        refresh_token,
-        TOKEN_HTTP_TIMEOUT,
-    )
-    .await
 }
 
 async fn refresh_tokens_at(
@@ -928,101 +533,56 @@ async fn refresh_tokens_at(
         .post(endpoint)
         .timeout(timeout)
         .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(
-            reqwest::Url::parse_with_params(
-                "http://localhost",
-                &[
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", refresh_token),
-                    ("client_id", CLIENT_ID),
-                ],
-            )
-            .map_err(|err| format!("构造 OAuth 刷新参数失败: {err}"))?
-            .query()
-            .unwrap_or_default()
-            .to_string(),
-        )
+        .body(form_encode(
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+                ("client_id", CLIENT_ID),
+            ],
+            "构造 OAuth 刷新参数失败",
+        )?)
         .send()
         .await
-        .map_err(|err| format!("刷新 Codex OAuth token 失败: {err}"))?;
-
+        .map_err(|e| format!("刷新 {LABEL} token 失败: {e}"))?;
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let code = serde_json::from_str::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|v| {
-                v["error"]
-                    .as_str()
-                    .or_else(|| v["error"]["code"].as_str())
-                    .map(str::to_string)
-            });
         if status == reqwest::StatusCode::UNAUTHORIZED
-            || code.as_deref().is_some_and(|c| {
-                matches!(
-                    c,
-                    "invalid_grant"
-                        | "invalid_refresh_token"
-                        | "token_expired"
-                        | "refresh_token_expired"
-                        | "refresh_token_reused"
-                        | "refresh_token_invalidated"
-                )
-            })
+            || oauth_error_code(&body)
+                .as_deref()
+                .is_some_and(is_reauth_error_code)
         {
             return Err("CODEX_REAUTH_REQUIRED: Codex 登录已失效，请重新登录。".into());
         }
-        return Err(format!(
-            "刷新 Codex OAuth token 失败 ({status})，请稍后重试。"
-        ));
+        return Err(format!("刷新 {LABEL} token 失败 ({status})，请稍后重试。"));
     }
-
     response
-        .json::<TokenResponse>()
+        .json()
         .await
-        .map_err(|err| format!("解析刷新 token 响应失败: {err}"))
-}
-
-fn session_needs_refresh(session: &OpenaiCodexOauthSession) -> bool {
-    match session.expires_at_ms {
-        Some(expires_at_ms) => expires_at_ms <= now_ms().saturating_add(REFRESH_SKEW_SECS * 1000),
-        None => false,
-    }
+        .map_err(|e| format!("解析刷新 token 响应失败: {e}"))
 }
 
 fn session_has_runtime_auth_material(session: &OpenaiCodexOauthSession) -> bool {
     !session.api_key.trim().is_empty() || !session.access_token.trim().is_empty()
 }
 
-async fn session_from_token_response(
-    token_response: TokenResponse,
-) -> Result<OpenaiCodexOauthSession, String> {
-    let id_token = match token_response.id_token.clone() {
-        Some(id_token) if !id_token.trim().is_empty() => id_token,
-        _ => return Err("OAuth 响应缺少 id_token，无法继续。".to_string()),
-    };
-    let refresh_token = match token_response
+fn session_from_token_response(token: TokenResponse) -> Result<OpenaiCodexOauthSession, String> {
+    let id_token = token
+        .id_token
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| "OAuth 响应缺少 id_token，无法继续。".to_string())?;
+    let refresh_token = token
         .refresh_token
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-    {
-        Some(refresh_token) => refresh_token,
-        None => return Err("OAuth 响应缺少 refresh_token，无法继续。".to_string()),
-    };
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| "OAuth 响应缺少 refresh_token，无法继续。".to_string())?;
     let mut session = OpenaiCodexOauthSession {
-        registration: None,
         id_token,
-        access_token: token_response.access_token,
+        access_token: token.access_token,
         refresh_token,
-        api_key: String::new(),
-        expires_at_ms: token_response
-            .expires_in
-            .map(|expires_in| now_ms().saturating_add(expires_in * 1000)),
-        account_id: None,
-        email: None,
-        plan_type: None,
+        expires_at_ms: token.expires_in.map(|e| now_ms().saturating_add(e * 1000)),
+        ..Default::default()
     };
-    enrich_session_from_tokens(&mut session, None);
+    enrich_session_from_tokens(&mut session);
     Ok(session)
 }
 
@@ -1033,12 +593,12 @@ fn persist_login_session(
     session: OpenaiCodexOauthSession,
 ) -> Result<OpenaiCodexOauthStatus, String> {
     let mut status = make_status(Some(&session));
-    let committed = state
+    if !state
         .openai_codex_oauth_state()
-        .commit(operation, session, |session| {
-            save_session_to_storage(app_handle, session)
-        })?;
-    if !committed {
+        .commit(operation, session, |s| {
+            save_session_to_storage(app_handle, s)
+        })?
+    {
         return Err("OpenAI Codex OAuth 登录已被更新的操作取代，请重试。".to_string());
     }
     status.saved_accounts = chatgpt_sign_in::saved_accounts();
@@ -1050,27 +610,10 @@ pub(crate) fn should_prewarm_runtime_session(
     config: &LlmProviderConfig,
     session: Option<&OpenaiCodexOauthSession>,
 ) -> bool {
-    if provider != OPENAI_PROVIDER {
-        return false;
-    }
-
-    let Some(session) = session else {
-        return false;
-    };
-
-    let effective_mode = config.openai_auth_mode.unwrap_or(OpenaiAuthMode::Oauth);
-    if effective_mode != OpenaiAuthMode::Oauth {
-        return false;
-    }
-
-    session_needs_refresh(session) || !session_has_runtime_auth_material(session)
-}
-
-async fn refresh_session_if_needed(
-    app_handle: &tauri::AppHandle,
-    state: &AppState,
-) -> Result<Option<OpenaiCodexOauthSession>, String> {
-    refresh_session(app_handle, state, None).await
+    provider == OPENAI_PROVIDER
+        && config.openai_auth_mode.unwrap_or(OpenaiAuthMode::Oauth) == OpenaiAuthMode::Oauth
+        && session
+            .is_some_and(|s| is_expiring(s.expires_at_ms) || !session_has_runtime_auth_material(s))
 }
 
 async fn refresh_session(
@@ -1078,16 +621,18 @@ async fn refresh_session(
     state: &AppState,
     rejected_auth: Option<&str>,
 ) -> Result<Option<OpenaiCodexOauthSession>, String> {
-    let _refresh_guard = state.openai_codex_oauth_state().lock_refresh().await;
+    let _guard = state.openai_codex_oauth_state().lock_refresh().await;
     let Some((operation, mut session)) = state.openai_codex_oauth_state().snapshot_for_refresh()
     else {
         return Ok(None);
     };
-    let refresh_start = std::time::Instant::now();
+    let refresh_start = Instant::now();
     if let Some(rejected) = rejected_auth {
-        let rejected_token = decode_chatgpt_bearer_token(rejected);
         let current = auth_from_openai_session(session.clone())?;
-        if let (Some(old), Some(new)) = (rejected_token, current.chatgpt_token.as_ref()) {
+        if let (Some(old), Some(new)) = (
+            decode_chatgpt_bearer_token(rejected),
+            current.chatgpt_token.as_ref(),
+        ) {
             if old.account_id != new.account_id
                 || is_chatgpt_plan_auth(rejected) != session.registration.is_some()
             {
@@ -1096,38 +641,23 @@ async fn refresh_session(
         } else if current.api_key != rejected {
             return Err("ChatGPT 认证已更新，请重试当前操作。".into());
         }
-        if session_has_runtime_auth_material(&session)
-            && auth_from_openai_session(session.clone())?.api_key != rejected
-        {
+        if session_has_runtime_auth_material(&session) && current.api_key != rejected {
             return Ok(Some(session));
         }
-    }
-    if rejected_auth.is_none()
-        && !session_needs_refresh(&session)
-        && session_has_runtime_auth_material(&session)
-    {
-        log::info!(
-            "OpenAI Codex OAuth 认证材料已就绪 ({}ms): api_key={}, bearer={}",
-            refresh_start.elapsed().as_millis(),
-            !session.api_key.trim().is_empty(),
-            !session.access_token.trim().is_empty()
-        );
+    } else if !is_expiring(session.expires_at_ms) && session_has_runtime_auth_material(&session) {
         return Ok(Some(session));
     }
 
-    let needs_rehydration =
-        session.id_token.trim().is_empty() || session.access_token.trim().is_empty();
-
     if session.registration.is_some() {
         let refreshed = match chatgpt_sign_in::refresh(&state.http_client, &session).await {
-            Ok(refreshed) => refreshed,
-            Err(error) => {
-                if error.starts_with("CHATGPT_REAUTH_REQUIRED:") {
+            Ok(s) => s,
+            Err(e) => {
+                if e.starts_with("CHATGPT_REAUTH_REQUIRED:") {
                     state
                         .openai_codex_oauth_state()
                         .invalidate(Some(operation), || clear_session_from_storage(app_handle))?;
                 }
-                return Err(error);
+                return Err(e);
             }
         };
         if !state
@@ -1141,74 +671,60 @@ async fn refresh_session(
         return Ok(Some(refreshed));
     }
 
-    let refreshed = if session_needs_refresh(&session)
+    let needs_rehydration =
+        session.id_token.trim().is_empty() || session.access_token.trim().is_empty();
+    let mut refreshed = if is_expiring(session.expires_at_ms)
         || needs_rehydration
         || rejected_auth.is_some()
     {
         if session.refresh_token.trim().is_empty() {
             return Err("OpenAI Codex OAuth 会话缺少 refresh token，请重新登录。".to_string());
         }
-        let token_refresh_start = std::time::Instant::now();
-        let token_response = match refresh_tokens(&state.http_client, &session.refresh_token).await
+        let tokens = match refresh_tokens_at(
+            &state.http_client,
+            &format!("{ISSUER}/oauth/token"),
+            &session.refresh_token,
+            TOKEN_HTTP_TIMEOUT,
+        )
+        .await
         {
-            Ok(tokens) => tokens,
-            Err(error) => {
-                if error.starts_with("CODEX_REAUTH_REQUIRED:") {
+            Ok(t) => t,
+            Err(e) => {
+                if e.starts_with("CODEX_REAUTH_REQUIRED:") {
                     state
                         .openai_codex_oauth_state()
                         .invalidate(Some(operation), || clear_session_from_storage(app_handle))?;
                 }
-                return Err(error);
+                return Err(e);
             }
         };
-        log::info!(
-            "OpenAI Codex OAuth refresh 完成 ({}ms): rehydration={}, expired={}",
-            token_refresh_start.elapsed().as_millis(),
-            needs_rehydration,
-            session_needs_refresh(&session)
-        );
-        let id_token = token_response
-            .id_token
-            .unwrap_or_else(|| session.id_token.clone());
-        let access_token = token_response.access_token;
-        let refresh_token = token_response
-            .refresh_token
-            .unwrap_or_else(|| session.refresh_token.clone());
-        let expires_at_ms = token_response
-            .expires_in
-            .map(|expires_in| now_ms().saturating_add(expires_in * 1000));
-
         OpenaiCodexOauthSession {
-            registration: None,
-            id_token,
-            access_token,
-            refresh_token,
-            api_key: String::new(),
-            expires_at_ms,
+            id_token: tokens.id_token.unwrap_or_else(|| session.id_token.clone()),
+            access_token: tokens.access_token,
+            refresh_token: tokens
+                .refresh_token
+                .unwrap_or_else(|| session.refresh_token.clone()),
+            expires_at_ms: tokens.expires_in.map(|e| now_ms().saturating_add(e * 1000)),
             account_id: session.account_id.take(),
             email: session.email.take(),
             plan_type: session.plan_type.take(),
+            ..Default::default()
         }
     } else {
         session
     };
-
-    let mut refreshed = refreshed;
-    enrich_session_from_tokens(&mut refreshed, None);
-    let committed =
-        state
-            .openai_codex_oauth_state()
-            .commit(operation, refreshed.clone(), |session| {
-                save_session_to_storage(app_handle, session)
-            })?;
-    if !committed {
+    enrich_session_from_tokens(&mut refreshed);
+    if !state
+        .openai_codex_oauth_state()
+        .commit(operation, refreshed.clone(), |s| {
+            save_session_to_storage(app_handle, s)
+        })?
+    {
         return Err("OpenAI Codex OAuth 会话已被更新的操作取代，请重试。".to_string());
     }
     log::info!(
-        "OpenAI Codex OAuth 认证材料重水化完成 ({}ms): api_key={}, bearer={}",
-        refresh_start.elapsed().as_millis(),
-        !refreshed.api_key.trim().is_empty(),
-        !refreshed.access_token.trim().is_empty()
+        "OpenAI Codex OAuth refresh 完成 ({}ms)",
+        refresh_start.elapsed().as_millis()
     );
     Ok(Some(refreshed))
 }
@@ -1217,20 +733,11 @@ pub fn sync_runtime_session(
     app_handle: &tauri::AppHandle,
     state: &AppState,
 ) -> Option<OpenaiCodexOauthSession> {
-    let login = state.openai_codex_oauth_state().begin_login();
-    let operation = login.token();
-    let loaded = load_session_from_storage(app_handle);
-    let result = match loaded {
-        Some(session) => state
-            .openai_codex_oauth_state()
-            .commit(operation, session, |_| Ok(())),
-        None => Ok(false),
-    };
-    drop(login);
-    if let Err(error) = result {
-        log::warn!("恢复 OpenAI Codex OAuth 会话失败: {error}");
-    }
-    state.read_openai_codex_oauth_session()
+    oauth::sync_runtime_session(
+        state.openai_codex_oauth_state(),
+        load_session_from_storage(app_handle),
+        "OpenAI Codex OAuth",
+    )
 }
 
 pub fn status(state: &AppState) -> OpenaiCodexOauthStatus {
@@ -1241,31 +748,13 @@ pub async fn prewarm_runtime_session(
     app_handle: &tauri::AppHandle,
     state: &AppState,
 ) -> Result<(), String> {
-    let provider = state.active_llm_provider();
-    let config = state.llm_provider_config();
-    let session = state.read_openai_codex_oauth_session();
-    if !should_prewarm_runtime_session(&provider, &config, session.as_ref()) {
-        log::info!(
-            "OpenAI Codex OAuth 启动预热跳过: provider={}, auth_mode={:?}, has_session={}",
-            provider,
-            config.openai_auth_mode,
-            session.is_some()
-        );
-        return Ok(());
+    if should_prewarm_runtime_session(
+        &state.active_llm_provider(),
+        &state.llm_provider_config(),
+        state.read_openai_codex_oauth_session().as_ref(),
+    ) {
+        refresh_session(app_handle, state, None).await?;
     }
-    let session = session.expect("prewarm decision requires a session");
-    let start = std::time::Instant::now();
-    log::info!(
-        "OpenAI Codex OAuth 启动预热开始: cached_api_key={}, cached_bearer={}, expires_at_ms={:?}",
-        !session.api_key.trim().is_empty(),
-        !session.access_token.trim().is_empty(),
-        session.expires_at_ms
-    );
-    refresh_session_if_needed(app_handle, state).await?;
-    log::info!(
-        "OpenAI Codex OAuth 启动预热完成 ({}ms)",
-        start.elapsed().as_millis()
-    );
     Ok(())
 }
 
@@ -1281,29 +770,16 @@ pub async fn login(
 pub async fn start_device_code_login(
     state: &AppState,
 ) -> Result<OpenaiCodexOauthDeviceCodeChallenge, String> {
-    let login = state
-        .openai_codex_oauth_state()
-        .begin_login_after_refresh()
-        .await;
-    let operation = login.token();
-    let challenge = request_device_code(&state.http_client).await?;
-    if challenge.device_auth_id.trim().is_empty() || challenge.user_code.trim().is_empty() {
-        return Err("OpenAI Codex 设备码响应无效，请重试。".to_string());
-    }
-    let published = state
-        .openai_codex_oauth_state()
-        .publish_challenge(operation, device_challenge_binding(&challenge))?;
-    if !published {
-        return Err("OpenAI Codex 设备码登录已被更新的操作取代，请重试。".to_string());
-    }
-    drop(login);
-    if let Err(err) = webbrowser::open(&challenge.verification_url) {
-        log::warn!(
-            "打开 OpenAI Codex 设备码验证页失败，前端将展示 URL: {}",
-            err
-        );
-    }
-    Ok(challenge)
+    oauth::start_device_code_challenge(
+        state.openai_codex_oauth_state(),
+        "OpenAI Codex",
+        request_device_code(&state.http_client),
+        |c| {
+            (!c.device_auth_id.trim().is_empty() && !c.user_code.trim().is_empty())
+                .then(|| (device_challenge_binding(c), c.verification_url.as_str()))
+        },
+    )
+    .await
 }
 
 pub async fn complete_device_code_login(
@@ -1311,38 +787,32 @@ pub async fn complete_device_code_login(
     state: &AppState,
     challenge: OpenaiCodexOauthDeviceCodeChallenge,
 ) -> Result<OpenaiCodexOauthStatus, String> {
-    if challenge.device_auth_id.trim().is_empty() || challenge.user_code.trim().is_empty() {
-        return Err("OpenAI Codex 设备码已失效，请重新开始登录。".to_string());
-    }
-    let binding = device_challenge_binding(&challenge);
-    let login = state
-        .openai_codex_oauth_state()
-        .claim_challenge(&binding)
-        .ok_or_else(|| "OpenAI Codex 设备码已失效，请重新开始登录。".to_string())?;
-    let operation = login.token();
-    let authorization = poll_device_code_authorization(&state.http_client, &challenge).await?;
-    let redirect_uri = format!("{ISSUER}/deviceauth/callback");
-    let token_response = exchange_code_for_tokens(
+    let login = oauth::claim_device_code_challenge(
+        state.openai_codex_oauth_state(),
+        "OpenAI Codex",
+        (!challenge.device_auth_id.trim().is_empty() && !challenge.user_code.trim().is_empty())
+            .then(|| device_challenge_binding(&challenge)),
+    )?;
+    let auth = poll_device_code_authorization(&state.http_client, &challenge).await?;
+    let tokens = exchange_code_for_tokens(
         &state.http_client,
-        &authorization.authorization_code,
-        &redirect_uri,
-        &authorization.code_verifier,
+        &auth.authorization_code,
+        &format!("{ISSUER}/deviceauth/callback"),
+        &auth.code_verifier,
     )
     .await?;
-    let session = session_from_token_response(token_response).await?;
-    let result = persist_login_session(app_handle, state, operation, session);
+    let session = session_from_token_response(tokens)?;
+    let result = persist_login_session(app_handle, state, login.token(), session);
     drop(login);
     result
 }
 
 pub async fn logout(app_handle: &tauri::AppHandle, state: &AppState) -> Result<(), String> {
-    let _refresh_guard = state.openai_codex_oauth_state().lock_refresh().await;
+    let _guard = state.openai_codex_oauth_state().lock_refresh().await;
     let session = state.read_openai_codex_oauth_session();
-
     state
         .openai_codex_oauth_state()
-        .invalidate(None, || clear_session_from_storage(app_handle))
-        .map(|_| ())?;
+        .invalidate(None, || clear_session_from_storage(app_handle))?;
     if let Some(session) = session.filter(|s| s.registration.is_some()) {
         chatgpt_sign_in::revoke(&state.http_client, &session).await?;
     }
@@ -1357,11 +827,10 @@ pub async fn remove_account(
     if client_id.trim().is_empty() {
         return Err("请选择要移除的 ChatGPT 账户。".into());
     }
-    let _refresh_guard = state.openai_codex_oauth_state().lock_refresh().await;
+    let _guard = state.openai_codex_oauth_state().lock_refresh().await;
     let removed = state.openai_codex_oauth_state().invalidate_matching(
-        |session| {
-            session
-                .registration
+        |s| {
+            s.registration
                 .as_ref()
                 .is_some_and(|r| r.client_id == client_id)
         },
@@ -1397,9 +866,8 @@ pub async fn recover_rejected_auth(
     let snapshot = state
         .read_openai_codex_oauth_session()
         .ok_or("ChatGPT 已退出登录，请重新登录。")?;
-    let rejected_token = decode_chatgpt_bearer_token(rejected);
     let current = auth_from_openai_session(snapshot.clone())?;
-    if let (Some(old), Some(new)) = (rejected_token, current.chatgpt_token) {
+    if let (Some(old), Some(new)) = (decode_chatgpt_bearer_token(rejected), current.chatgpt_token) {
         if old.account_id != new.account_id
             || is_chatgpt_plan_auth(rejected) != snapshot.registration.is_some()
         {
@@ -1444,15 +912,13 @@ pub async fn resolve_provider_auth_with_auth_mode(
     auth_mode: Option<OpenaiAuthMode>,
     xai_auth_mode: Option<XaiAuthMode>,
 ) -> Result<ResolvedProviderAuth, String> {
-    let manual_api_key = manual_api_key.trim();
-
+    let manual = manual_api_key.trim();
     if provider == XAI_PROVIDER {
-        let effective_mode = grok_build_oauth_service::effective_xai_auth_mode(
+        return match grok_build_oauth_service::effective_xai_auth_mode(
             xai_auth_mode,
             state.read_grok_build_oauth_session().is_some(),
-        );
-        return match effective_mode {
-            XaiAuthMode::ApiKey => Ok(ResolvedProviderAuth::api_key(manual_api_key.to_string())),
+        ) {
+            XaiAuthMode::ApiKey => Ok(ResolvedProviderAuth::api_key(manual.to_string())),
             XaiAuthMode::Oauth => {
                 grok_build_oauth_service::resolve_oauth_origin_api_key(app_handle, state)
                     .await
@@ -1460,30 +926,24 @@ pub async fn resolve_provider_auth_with_auth_mode(
             }
         };
     }
-
     if provider != OPENAI_PROVIDER {
-        return Ok(ResolvedProviderAuth::api_key(manual_api_key.to_string()));
+        return Ok(ResolvedProviderAuth::api_key(manual.to_string()));
     }
-
-    let effective_mode = auth_mode.unwrap_or_else(|| {
-        if state.read_openai_codex_oauth_session().is_some() {
-            OpenaiAuthMode::Oauth
-        } else {
-            OpenaiAuthMode::ApiKey
-        }
+    let mode = auth_mode.unwrap_or(if state.read_openai_codex_oauth_session().is_some() {
+        OpenaiAuthMode::Oauth
+    } else {
+        OpenaiAuthMode::ApiKey
     });
-
-    match effective_mode {
-        OpenaiAuthMode::ApiKey => Ok(ResolvedProviderAuth::api_key(manual_api_key.to_string())),
+    match mode {
+        OpenaiAuthMode::ApiKey => Ok(ResolvedProviderAuth::api_key(manual.to_string())),
         OpenaiAuthMode::Oauth => {
             if state.read_openai_codex_oauth_session().is_none() {
                 return Ok(ResolvedProviderAuth::api_key(String::new()));
             }
-
-            let Some(session) = refresh_session_if_needed(app_handle, state).await? else {
-                return Ok(ResolvedProviderAuth::api_key(String::new()));
-            };
-            auth_from_openai_session(session)
+            match refresh_session(app_handle, state, None).await? {
+                Some(session) => auth_from_openai_session(session),
+                None => Ok(ResolvedProviderAuth::api_key(String::new())),
+            }
         }
     }
 }

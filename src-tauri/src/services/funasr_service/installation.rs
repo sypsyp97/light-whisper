@@ -271,32 +271,18 @@ fn report_extract_progress(
     total: Option<usize>,
     force: bool,
 ) {
-    let should_emit = force || current.is_multiple_of(200) || total.is_some_and(|t| current == t);
-
-    if !should_emit {
+    if !(force || current.is_multiple_of(200) || total.is_some_and(|t| current == t)) {
         return;
     }
     progress_gate.commit_if_current(|| {
-        if let Some(total) = total {
-            if total == 0 {
-                return;
-            }
-            let pct = current * 100 / total;
-            let _ = handle.emit(
-                "funasr-status",
-                serde_json::json!({
-                    "status": "loading",
-                    "message": format!("正在解压引擎文件... {}%", pct)
-                }),
-            );
-        } else {
-            let _ = handle.emit(
-                "funasr-status",
-                serde_json::json!({
-                    "status": "loading",
-                    "message": format!("正在解压引擎文件... 已处理 {} 项", current)
-                }),
-            );
-        }
+        let message = match total {
+            Some(0) => return,
+            Some(total) => format!("正在解压引擎文件... {}%", current * 100 / total),
+            None => format!("正在解压引擎文件... 已处理 {} 项", current),
+        };
+        let _ = handle.emit(
+            "funasr-status",
+            serde_json::json!({ "status": "loading", "message": message }),
+        );
     });
 }

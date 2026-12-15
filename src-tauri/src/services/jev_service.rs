@@ -17,50 +17,49 @@ pub const POLISH_ROUTING_MIN_PROBABILITY: f64 = 0.80;
 const PROBABILITY_SUM_TOLERANCE: f64 = 0.02;
 
 impl JevProvider {
-    fn default_endpoint(self) -> &'static str {
+    fn meta(self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
-            Self::TypeSafe => "https://api.typesafe.ai/v1/systemone",
-            Self::OpenRouter => "https://openrouter.ai/api/alpha/decisions",
-            Self::Vercel => "https://ai-gateway.vercel.sh/typesafe/v1/systemone",
-            Self::Liquid => "https://api.liquid.ai/decisions/v1/systemone",
-            Self::Custom => "",
-        }
-    }
-
-    fn model(self) -> &'static str {
-        match self {
-            Self::TypeSafe => "jev-latest",
-            Self::OpenRouter => "~typesafe/jev-latest",
-            Self::Vercel => "typesafe-ai/jev",
-            Self::Liquid => "d1",
-            Self::Custom => "",
-        }
-    }
-
-    fn path(self) -> &'static str {
-        match self {
-            Self::TypeSafe => "/v1/systemone",
-            Self::OpenRouter => "/api/alpha/decisions",
-            Self::Vercel => "/typesafe/v1/systemone",
-            Self::Liquid => "/decisions/v1/systemone",
-            Self::Custom => "/v1/systemone",
+            Self::TypeSafe => (
+                "https://api.typesafe.ai/v1/systemone",
+                "jev-latest",
+                "/v1/systemone",
+                "jev-typesafe-api-key",
+            ),
+            Self::OpenRouter => (
+                "https://openrouter.ai/api/alpha/decisions",
+                "~typesafe/jev-latest",
+                "/api/alpha/decisions",
+                "jev-openrouter-api-key",
+            ),
+            Self::Vercel => (
+                "https://ai-gateway.vercel.sh/typesafe/v1/systemone",
+                "typesafe-ai/jev",
+                "/typesafe/v1/systemone",
+                "jev-vercel-api-key",
+            ),
+            Self::Liquid => (
+                "https://api.liquid.ai/decisions/v1/systemone",
+                "d1",
+                "/decisions/v1/systemone",
+                "decision-liquid-api-key",
+            ),
+            Self::Custom => ("", "", "/v1/systemone", "decision-custom-api-key"),
         }
     }
 }
 
 pub fn connection_for(config: &JevConfig, provider: JevProvider) -> JevConnection {
     let connection = config.connections.get(&provider);
+    let (default_url, default_model, _, _) = provider.meta();
+    let pick = |val: Option<&str>, fallback: &str| {
+        val.map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(fallback)
+            .to_string()
+    };
     JevConnection {
-        base_url: connection
-            .map(|connection| connection.base_url.trim())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| provider.default_endpoint())
-            .to_string(),
-        model: connection
-            .map(|connection| connection.model.trim())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| provider.model())
-            .to_string(),
+        base_url: pick(connection.map(|c| c.base_url.as_str()), default_url),
+        model: pick(connection.map(|c| c.model.as_str()), default_model),
     }
 }
 
@@ -70,22 +69,22 @@ pub fn validate_connection(connection: JevConnection) -> Result<JevConnection, S
         model: connection.model.trim().to_string(),
     };
     if !connection.base_url.is_empty() {
-        let invalid_url = || "Decision model API URL is invalid".to_string();
-        let url = reqwest::Url::parse(&connection.base_url).map_err(|_| invalid_url())?;
+        let err = || "Decision model API URL is invalid".to_string();
+        let url = reqwest::Url::parse(&connection.base_url).map_err(|_| err())?;
         let authority = connection
             .base_url
             .split_once("://")
-            .map(|(_, rest)| rest.split('/').next().unwrap_or_default());
+            .and_then(|(_, rest)| rest.split('/').next());
         if !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
-            || authority.is_none_or(|authority| authority.is_empty() || authority.contains('@'))
+            || authority.is_none_or(|a| a.is_empty() || a.contains('@'))
             || connection.base_url.chars().any(char::is_control)
             || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err(invalid_url());
+            return Err(err());
         }
     }
     if connection.model.chars().any(char::is_control) {
@@ -95,13 +94,7 @@ pub fn validate_connection(connection: JevConnection) -> Result<JevConnection, S
 }
 
 pub fn keyring_user_for_provider(provider: JevProvider) -> &'static str {
-    match provider {
-        JevProvider::TypeSafe => "jev-typesafe-api-key",
-        JevProvider::OpenRouter => "jev-openrouter-api-key",
-        JevProvider::Vercel => "jev-vercel-api-key",
-        JevProvider::Liquid => "decision-liquid-api-key",
-        JevProvider::Custom => "decision-custom-api-key",
-    }
+    provider.meta().3
 }
 
 pub fn load_api_key_for_provider(
@@ -112,7 +105,7 @@ pub fn load_api_key_for_provider(
         .keyring()
         .get_password(KEYRING_SERVICE, keyring_user_for_provider(provider))
         .map_err(|_| "无法读取决策模型 API Key".to_string())
-        .map(|value| value.unwrap_or_default())
+        .map(Option::unwrap_or_default)
 }
 
 pub fn save_or_delete_api_key(
@@ -120,16 +113,16 @@ pub fn save_or_delete_api_key(
     provider: JevProvider,
     api_key: &str,
 ) -> Result<(), String> {
-    let keyring_user = keyring_user_for_provider(provider);
+    let user = keyring_user_for_provider(provider);
     if api_key.trim().is_empty() {
         app_handle
             .keyring()
-            .delete_password(KEYRING_SERVICE, keyring_user)
+            .delete_password(KEYRING_SERVICE, user)
             .map_err(|_| "无法删除决策模型 API Key".to_string())
     } else {
         app_handle
             .keyring()
-            .set_password(KEYRING_SERVICE, keyring_user, api_key.trim())
+            .set_password(KEYRING_SERVICE, user, api_key.trim())
             .map_err(|_| "无法保存决策模型 API Key".to_string())
     }
 }
@@ -150,7 +143,7 @@ pub fn route_questions() -> Value {
 
 fn override_endpoint_for(provider: JevProvider, endpoint: &str) -> String {
     let trimmed = endpoint.trim_end_matches('/');
-    let path = provider.path();
+    let path = provider.meta().2;
     let lower = trimmed.to_ascii_lowercase();
     if lower.ends_with(&path.to_ascii_lowercase())
         || (provider == JevProvider::Vercel && lower.ends_with(LEGACY_VERCEL_PATH))
@@ -176,7 +169,7 @@ fn endpoint_for(provider: JevProvider, base_url: &str) -> Result<String, String>
         JevProvider::Liquid => matches!(path, "/decisions" | "/decisions/v1"),
     };
     if path.is_empty() || provider_root {
-        url.set_path(provider.path());
+        url.set_path(provider.meta().2);
         Ok(url.to_string())
     } else {
         Ok(base_url.trim_end_matches('/').to_string())
@@ -196,8 +189,8 @@ pub fn build_evaluation_request(
     if connection.base_url.is_empty() || connection.model.is_empty() {
         return Err("Decision model connection is incomplete".to_string());
     }
-    if let Some(endpoint) = endpoint_override {
-        connection.base_url = override_endpoint_for(provider, endpoint);
+    if let Some(ep) = endpoint_override {
+        connection.base_url = override_endpoint_for(provider, ep);
     }
     let connection = validate_connection(connection)?;
     let endpoint = if endpoint_override.is_some() {
@@ -209,14 +202,13 @@ pub fn build_evaluation_request(
         && endpoint.to_ascii_lowercase().ends_with(LEGACY_VERCEL_PATH);
     let mut body = serde_json::Map::new();
     if !legacy_vercel {
-        body.insert("model".to_string(), json!(connection.model));
+        body.insert("model".into(), json!(connection.model));
     }
-    body.insert("state".to_string(), state);
-    body.insert("questions".to_string(), questions);
+    body.insert("state".into(), state);
+    body.insert("questions".into(), questions);
 
     let mut headers = HeaderMap::new();
-    let bearer = format!("Bearer {}", api_key.trim());
-    let mut authorization = HeaderValue::from_str(&bearer)
+    let mut authorization = HeaderValue::from_str(&format!("Bearer {}", api_key.trim()))
         .map_err(|_| "Jev API key contains invalid header characters".to_string())?;
     authorization.set_sensitive(true);
     headers.insert(AUTHORIZATION, authorization);
@@ -260,21 +252,16 @@ pub fn build_request(
         client,
         config,
         api_key,
-        json!({
-            "text": text,
-            "polishing_policy": polishing_policy,
-        }),
+        json!({ "text": text, "polishing_policy": polishing_policy }),
         route_questions(),
         endpoint_override,
     )
 }
 
 fn probability(value: Option<&Value>) -> Option<f64> {
-    let value = value?.as_f64()?;
-    value
-        .is_finite()
-        .then_some(value)
-        .filter(|value| (0.0..=1.0).contains(value))
+    value?
+        .as_f64()
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
 }
 
 pub fn parse_decision(response: &str) -> bool {
@@ -284,32 +271,22 @@ pub fn parse_decision(response: &str) -> bool {
     let Some(route) = payload.pointer("/answers/route") else {
         return false;
     };
+    let Some(probs) = route.get("probabilities").and_then(Value::as_object) else {
+        return false;
+    };
     if route.get("type").and_then(Value::as_str) != Some("choice")
         || route.get("choice").and_then(Value::as_str) != Some("pass")
+        || probs.len() != 3
     {
         return false;
     }
-
-    let Some(probabilities) = route.get("probabilities").and_then(Value::as_object) else {
+    let (Some(pass), Some(polish), Some(uncertain)) = (
+        probability(probs.get("pass")),
+        probability(probs.get("polish")),
+        probability(probs.get("uncertain")),
+    ) else {
         return false;
     };
-    if probabilities.len() != 3
-        || !probabilities.contains_key("pass")
-        || !probabilities.contains_key("polish")
-        || !probabilities.contains_key("uncertain")
-    {
-        return false;
-    }
-    let Some(pass) = probability(probabilities.get("pass")) else {
-        return false;
-    };
-    let Some(polish) = probability(probabilities.get("polish")) else {
-        return false;
-    };
-    let Some(uncertain) = probability(probabilities.get("uncertain")) else {
-        return false;
-    };
-
     let sum = pass + polish + uncertain;
     sum.is_finite()
         && (sum - 1.0).abs() <= PROBABILITY_SUM_TOLERANCE

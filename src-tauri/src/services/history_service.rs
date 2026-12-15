@@ -127,6 +127,10 @@ struct StatsCache {
 
 static STATS_CACHE: parking_lot::Mutex<Option<StatsCache>> = parking_lot::Mutex::new(None);
 
+fn db_err(label: &str) -> impl FnOnce(rusqlite::Error) -> String + '_ {
+    move |e| format!("{label}: {e}")
+}
+
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -145,20 +149,16 @@ fn history_audio_dir() -> PathBuf {
 
 fn safe_audio_path(file_name: &str) -> Option<PathBuf> {
     let candidate = Path::new(file_name);
-    if candidate.components().count() != 1 || candidate.file_name()?.to_string_lossy() != file_name
-    {
-        return None;
-    }
-    Some(history_audio_dir().join(candidate))
+    (candidate.components().count() == 1 && candidate.file_name()?.to_string_lossy() == file_name)
+        .then(|| history_audio_dir().join(candidate))
 }
 
 fn open_connection() -> Result<Connection, String> {
     std::fs::create_dir_all(paths::get_data_dir())
-        .map_err(|error| format!("创建历史数据目录失败: {error}"))?;
-    let connection = Connection::open(history_db_path())
-        .map_err(|error| format!("打开历史数据库失败: {error}"))?;
-    configure_runtime_connection(&connection)?;
-    Ok(connection)
+        .map_err(|e| format!("创建历史数据目录失败: {e}"))?;
+    let conn = Connection::open(history_db_path()).map_err(db_err("打开历史数据库失败"))?;
+    configure_runtime_connection(&conn)?;
+    Ok(conn)
 }
 
 fn configure_connection(connection: &Connection) -> Result<(), String> {
@@ -169,23 +169,29 @@ fn configure_connection(connection: &Connection) -> Result<(), String> {
 fn configure_runtime_connection(connection: &Connection) -> Result<(), String> {
     connection
         .busy_timeout(std::time::Duration::from_secs(5))
-        .map_err(|error| format!("设置历史数据库等待时间失败: {error}"))?;
+        .map_err(db_err("设置历史数据库等待时间失败"))?;
     connection
         .execute_batch("PRAGMA synchronous = NORMAL;")
-        .map_err(|error| format!("配置历史数据库连接失败: {error}"))?;
-    Ok(())
+        .map_err(db_err("配置历史数据库连接失败"))
+}
+
+fn immediate_tx<'a>(
+    conn: &'a mut Connection,
+    label: &str,
+) -> Result<rusqlite::Transaction<'a>, String> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_err(label))
 }
 
 fn table_has_column(connection: &Connection, column_name: &str) -> Result<bool, String> {
-    let mut statement = connection
+    let mut stmt = connection
         .prepare("PRAGMA table_info(transcription_history)")
-        .map_err(|error| format!("读取历史数据库结构失败: {error}"))?;
-    let columns = statement
+        .map_err(db_err("读取历史数据库结构失败"))?;
+    let cols = stmt
         .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|error| format!("查询历史数据库结构失败: {error}"))?;
-    for column in columns {
-        if column.map_err(|error| format!("解析历史数据库结构失败: {error}"))? == column_name
-        {
+        .map_err(db_err("查询历史数据库结构失败"))?;
+    for col in cols {
+        if col.map_err(db_err("解析历史数据库结构失败"))? == column_name {
             return Ok(true);
         }
     }
@@ -195,131 +201,99 @@ fn table_has_column(connection: &Connection, column_name: &str) -> Result<bool, 
 fn migrate_schema(connection: &Connection) -> Result<(), String> {
     connection
         .execute_batch("PRAGMA journal_mode = WAL;")
-        .map_err(|error| format!("启用历史数据库 WAL 失败: {error}"))?;
-    let current_version = connection
-        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-        .map_err(|error| format!("读取历史数据库版本失败: {error}"))?;
-    if current_version > HISTORY_SCHEMA_VERSION {
+        .map_err(db_err("启用历史数据库 WAL 失败"))?;
+    let ver = connection
+        .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+        .map_err(db_err("读取历史数据库版本失败"))?;
+    if ver > HISTORY_SCHEMA_VERSION {
         return Err(format!(
-            "历史数据库版本 {current_version} 高于当前支持的 {HISTORY_SCHEMA_VERSION}"
+            "历史数据库版本 {ver} 高于当前支持的 {HISTORY_SCHEMA_VERSION}"
         ));
     }
-    if current_version == HISTORY_SCHEMA_VERSION {
+    if ver == HISTORY_SCHEMA_VERSION {
         return Ok(());
     }
-
-    let transaction = connection
+    let tx = connection
         .unchecked_transaction()
-        .map_err(|error| format!("开始历史数据库迁移失败: {error}"))?;
-    transaction
-        .execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS transcription_history (
-                id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id          INTEGER NOT NULL,
-                created_at          INTEGER NOT NULL,
-                updated_at          INTEGER NOT NULL,
-                mode                TEXT NOT NULL,
-                status              TEXT NOT NULL,
-                text                TEXT NOT NULL,
-                original_text       TEXT NOT NULL,
-                source_text         TEXT,
-                duration_sec        REAL,
-                language            TEXT,
-                engine              TEXT NOT NULL,
-                provider            TEXT,
-                model               TEXT,
-                app_process         TEXT,
-                app_window_title    TEXT,
-                app_rule_name       TEXT,
-                audio_file          TEXT,
-                asr_ms              INTEGER,
-                polish_ms           INTEGER,
-                total_ms            INTEGER,
-                -- Retained only so databases remain compatible with older app versions.
-                raw_first_status    TEXT,
-                error               TEXT,
-                reprocessed_from_id INTEGER,
-                workflow            TEXT NOT NULL DEFAULT 'dictation'
-            );
-            CREATE INDEX IF NOT EXISTS idx_history_created_at
-                ON transcription_history(created_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_history_mode_status
-                ON transcription_history(mode, status);
-            CREATE INDEX IF NOT EXISTS idx_history_audio_file
-                ON transcription_history(audio_file);
-            CREATE TABLE IF NOT EXISTS history_audio_leases (
-                audio_file TEXT PRIMARY KEY,
-                lease_count INTEGER NOT NULL CHECK (lease_count > 0),
-                updated_at INTEGER NOT NULL
-            );
-            "#,
-        )
-        .map_err(|error| format!("初始化历史数据库失败: {error}"))?;
+        .map_err(db_err("开始历史数据库迁移失败"))?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS transcription_history (\
+            id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, created_at INTEGER NOT NULL, \
+            updated_at INTEGER NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL, text TEXT NOT NULL, \
+            original_text TEXT NOT NULL, source_text TEXT, duration_sec REAL, language TEXT, engine TEXT NOT NULL, \
+            provider TEXT, model TEXT, app_process TEXT, app_window_title TEXT, app_rule_name TEXT, audio_file TEXT, \
+            asr_ms INTEGER, polish_ms INTEGER, total_ms INTEGER, raw_first_status TEXT, error TEXT, \
+            reprocessed_from_id INTEGER, workflow TEXT NOT NULL DEFAULT 'dictation');\
+         CREATE INDEX IF NOT EXISTS idx_history_created_at ON transcription_history(created_at DESC);\
+         CREATE INDEX IF NOT EXISTS idx_history_mode_status ON transcription_history(mode, status);\
+         CREATE INDEX IF NOT EXISTS idx_history_audio_file ON transcription_history(audio_file);\
+         CREATE TABLE IF NOT EXISTS history_audio_leases (\
+            audio_file TEXT PRIMARY KEY, lease_count INTEGER NOT NULL CHECK (lease_count > 0), updated_at INTEGER NOT NULL);",
+    ).map_err(db_err("初始化历史数据库失败"))?;
+    for (col, sql, label) in [
+        ("workflow", "ALTER TABLE transcription_history ADD COLUMN workflow TEXT NOT NULL DEFAULT 'dictation'", "迁移历史处理类型失败"),
+        ("source_text", "ALTER TABLE transcription_history ADD COLUMN source_text TEXT", "迁移历史编辑原文失败"),
+    ] {
+        if !table_has_column(&tx, col)? {
+            tx.execute(sql, []).map_err(db_err(label))?;
+        }
+    }
+    tx.execute("UPDATE transcription_history SET workflow = 'assistant' WHERE mode = 'assistant' AND workflow = 'dictation'", [])
+        .map_err(db_err("迁移助手历史处理类型失败"))?;
+    tx.pragma_update(None, "user_version", HISTORY_SCHEMA_VERSION)
+        .map_err(db_err("更新历史数据库版本失败"))?;
+    tx.commit().map_err(db_err("提交历史数据库迁移失败"))
+}
 
-    if !table_has_column(&transaction, "workflow")? {
-        transaction
-            .execute(
-                "ALTER TABLE transcription_history ADD COLUMN workflow TEXT NOT NULL DEFAULT 'dictation'",
-                [],
-            )
-            .map_err(|error| format!("迁移历史处理类型失败: {error}"))?;
-    }
-    if !table_has_column(&transaction, "source_text")? {
-        transaction
-            .execute(
-                "ALTER TABLE transcription_history ADD COLUMN source_text TEXT",
-                [],
-            )
-            .map_err(|error| format!("迁移历史编辑原文失败: {error}"))?;
-    }
-    transaction
-        .execute(
-            "UPDATE transcription_history SET workflow = 'assistant' WHERE mode = 'assistant' AND workflow = 'dictation'",
-            [],
-        )
-        .map_err(|error| format!("迁移助手历史处理类型失败: {error}"))?;
-    transaction
-        .pragma_update(None, "user_version", HISTORY_SCHEMA_VERSION)
-        .map_err(|error| format!("更新历史数据库版本失败: {error}"))?;
-    transaction
-        .commit()
-        .map_err(|error| format!("提交历史数据库迁移失败: {error}"))
+async fn run_blocking<T: Send + 'static>(
+    label: &'static str,
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    initialize().await?;
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("{label}任务失败: {e}"))?
+}
+
+async fn with_db<T: Send + 'static>(
+    label: &'static str,
+    f: impl FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    run_blocking(label, move || {
+        let mut conn = open_connection()?;
+        f(&mut conn)
+    })
+    .await
 }
 
 pub async fn initialize() -> Result<(), String> {
     HISTORY_INITIALIZED
         .get_or_try_init(|| async {
             tokio::task::spawn_blocking(|| {
-                let connection = open_connection()?;
-                configure_connection(&connection)?;
-
-                connection
-                    .execute("DELETE FROM history_audio_leases", [])
-                    .map_err(|error| format!("清理过期历史音频租约失败: {error}"))?;
-                cleanup_orphan_audio_files_with_connection(&connection);
+                let conn = open_connection()?;
+                configure_connection(&conn)?;
+                conn.execute("DELETE FROM history_audio_leases", [])
+                    .map_err(db_err("清理过期历史音频租约失败"))?;
+                cleanup_orphan_audio_files_with_connection(&conn);
                 Ok(())
             })
             .await
-            .map_err(|error| format!("初始化历史数据库任务失败: {error}"))?
+            .map_err(|e| format!("初始化历史数据库任务失败: {e}"))?
         })
         .await
         .map(|_| ())
 }
 
 pub async fn save_audio(session_id: u64, wav: Vec<u8>) -> Result<String, String> {
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
-        let directory = history_audio_dir();
-        std::fs::create_dir_all(&directory)
-            .map_err(|error| format!("创建历史音频目录失败: {error}"))?;
-        let file_name = format!("{}-{session_id}.wav", now_millis());
-        let path = directory.join(&file_name);
-        paths::atomic_write(&path, &wav).map_err(|error| format!("保存历史音频失败: {error}"))?;
-        Ok(file_name)
+    run_blocking("保存历史音频", move || {
+        let dir = history_audio_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("创建历史音频目录失败: {e}"))?;
+        let name = format!("{}-{session_id}.wav", now_millis());
+        paths::atomic_write(&dir.join(&name), &wav)
+            .map_err(|e| format!("保存历史音频失败: {e}"))?;
+        Ok(name)
     })
     .await
-    .map_err(|error| format!("保存历史音频任务失败: {error}"))?
 }
 
 pub async fn read_audio(file_name: &str) -> Result<Vec<u8>, String> {
@@ -327,11 +301,11 @@ pub async fn read_audio(file_name: &str) -> Result<Vec<u8>, String> {
     let path = safe_audio_path(file_name).ok_or_else(|| "历史音频路径无效".to_string())?;
     tokio::fs::read(path)
         .await
-        .map_err(|error| format!("读取历史音频失败: {error}"))
+        .map_err(|e| format!("读取历史音频失败: {e}"))
 }
 
 fn optional_u64(value: Option<i64>) -> Option<u64> {
-    value.and_then(|value| u64::try_from(value).ok())
+    value.and_then(|v| u64::try_from(v).ok())
 }
 
 fn map_stored_record(row: &Row<'_>) -> rusqlite::Result<StoredHistoryRecord> {
@@ -339,7 +313,7 @@ fn map_stored_record(row: &Row<'_>) -> rusqlite::Result<StoredHistoryRecord> {
     let audio_available = audio_file
         .as_deref()
         .and_then(safe_audio_path)
-        .is_some_and(|path| path.is_file());
+        .is_some_and(|p| p.is_file());
     Ok(StoredHistoryRecord {
         record: HistoryRecord {
             id: row.get(0)?,
@@ -371,262 +345,134 @@ fn map_stored_record(row: &Row<'_>) -> rusqlite::Result<StoredHistoryRecord> {
     })
 }
 
-const HISTORY_COLUMNS: &str = r#"
-    id, session_id, created_at, updated_at, mode, status, text, original_text,
-    duration_sec, language, engine, provider, model, app_process, app_window_title,
-    audio_file, app_rule_name, asr_ms, polish_ms, total_ms, error,
-    reprocessed_from_id, workflow, source_text
-"#;
+const HISTORY_COLUMNS: &str = "id, session_id, created_at, updated_at, mode, status, text, original_text, duration_sec, language, engine, provider, model, app_process, app_window_title, audio_file, app_rule_name, asr_ms, polish_ms, total_ms, error, reprocessed_from_id, workflow, source_text";
 
 pub async fn insert(draft: HistoryDraft, retention_days: u32) -> Result<i64, String> {
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
-        let mut connection = open_connection()?;
-        let now = now_millis();
-        connection
-            .execute(
-                r#"
-                INSERT INTO transcription_history (
-                    session_id, created_at, updated_at, mode, status, text, original_text,
-                    duration_sec, language, engine, provider, model, app_process,
-                    app_window_title, app_rule_name, audio_file, asr_ms, polish_ms,
-                    total_ms, error, reprocessed_from_id, workflow, source_text
-                ) VALUES (
-                    ?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                    ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
-                )
-                "#,
-                params![
-                    i64::try_from(draft.session_id).unwrap_or(i64::MAX),
-                    now,
-                    draft.mode,
-                    draft.status,
-                    draft.text,
-                    draft.original_text,
-                    draft.duration_sec,
-                    draft.language,
-                    draft.engine,
-                    draft.provider,
-                    draft.model,
-                    draft.app_process,
-                    draft.app_window_title,
-                    draft.app_rule_name,
-                    draft.audio_file,
-                    draft.asr_ms.and_then(|value| i64::try_from(value).ok()),
-                    draft.polish_ms.and_then(|value| i64::try_from(value).ok()),
-                    draft.total_ms.and_then(|value| i64::try_from(value).ok()),
-                    draft.error,
-                    draft.reprocessed_from_id,
-                    draft.workflow,
-                    draft.source_text,
-                ],
-            )
-            .map_err(|error| format!("写入转写历史失败: {error}"))?;
-        let id = connection.last_insert_rowid();
-        if let Err(error) = cleanup_expired_with_connection(&mut connection, retention_days) {
-            log::warn!("历史记录已保存，但自动清理失败，将在下次启动重试: {error}");
+    with_db("写入转写历史", move |conn| {
+        let to_i64 = |v: Option<u64>| v.and_then(|n| i64::try_from(n).ok());
+        conn.execute(
+            "INSERT INTO transcription_history (session_id, created_at, updated_at, mode, status, text, original_text, duration_sec, language, engine, provider, model, app_process, app_window_title, app_rule_name, audio_file, asr_ms, polish_ms, total_ms, error, reprocessed_from_id, workflow, source_text) VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+            params![
+                i64::try_from(draft.session_id).unwrap_or(i64::MAX), now_millis(),
+                draft.mode, draft.status, draft.text, draft.original_text, draft.duration_sec,
+                draft.language, draft.engine, draft.provider, draft.model, draft.app_process,
+                draft.app_window_title, draft.app_rule_name, draft.audio_file,
+                to_i64(draft.asr_ms), to_i64(draft.polish_ms), to_i64(draft.total_ms),
+                draft.error, draft.reprocessed_from_id, draft.workflow, draft.source_text,
+            ],
+        ).map_err(db_err("写入转写历史失败"))?;
+        let id = conn.last_insert_rowid();
+        if let Err(e) = cleanup_expired_with_connection(conn, retention_days) {
+            log::warn!("历史记录已保存，但自动清理失败，将在下次启动重试: {e}");
         }
         Ok(id)
-    })
-    .await
-    .map_err(|error| format!("写入转写历史任务失败: {error}"))?
+    }).await
 }
 
 pub async fn get(id: i64) -> Result<Option<StoredHistoryRecord>, String> {
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
-        let connection = open_connection()?;
-        connection
-            .query_row(
-                &format!("SELECT {HISTORY_COLUMNS} FROM transcription_history WHERE id = ?1"),
-                params![id],
-                map_stored_record,
-            )
-            .optional()
-            .map_err(|error| format!("读取转写历史失败: {error}"))
+    with_db("读取转写历史", move |conn| {
+        conn.query_row(
+            &format!("SELECT {HISTORY_COLUMNS} FROM transcription_history WHERE id = ?1"),
+            params![id],
+            map_stored_record,
+        )
+        .optional()
+        .map_err(db_err("读取转写历史失败"))
     })
     .await
-    .map_err(|error| format!("读取转写历史任务失败: {error}"))?
 }
 
 fn get_for_reprocess_with_connection(
-    connection: &mut Connection,
+    conn: &mut Connection,
     id: i64,
 ) -> Result<Option<StoredHistoryRecord>, String> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|error| format!("开始历史重处理租约事务失败: {error}"))?;
-    let stored = transaction
+    let tx = immediate_tx(conn, "开始历史重处理租约事务失败")?;
+    let stored = tx
         .query_row(
             &format!("SELECT {HISTORY_COLUMNS} FROM transcription_history WHERE id = ?1"),
             params![id],
             map_stored_record,
         )
         .optional()
-        .map_err(|error| format!("读取待重处理历史失败: {error}"))?;
-    if let Some(audio_file) = stored
-        .as_ref()
-        .and_then(|value| value.audio_file.as_deref())
-    {
-        transaction
-            .execute(
-                r#"
-                    INSERT INTO history_audio_leases (audio_file, lease_count, updated_at)
-                    VALUES (?1, 1, ?2)
-                    ON CONFLICT(audio_file) DO UPDATE SET
-                        lease_count = lease_count + 1,
-                        updated_at = excluded.updated_at
-                    "#,
-                params![audio_file, now_millis()],
-            )
-            .map_err(|error| format!("建立历史音频租约失败: {error}"))?;
+        .map_err(db_err("读取待重处理历史失败"))?;
+    if let Some(audio_file) = stored.as_ref().and_then(|v| v.audio_file.as_deref()) {
+        tx.execute(
+            "INSERT INTO history_audio_leases (audio_file, lease_count, updated_at) VALUES (?1, 1, ?2) ON CONFLICT(audio_file) DO UPDATE SET lease_count = lease_count + 1, updated_at = excluded.updated_at",
+            params![audio_file, now_millis()],
+        ).map_err(db_err("建立历史音频租约失败"))?;
     }
-    transaction
-        .commit()
-        .map_err(|error| format!("提交历史音频租约失败: {error}"))?;
+    tx.commit().map_err(db_err("提交历史音频租约失败"))?;
     Ok(stored)
 }
 
 pub async fn get_for_reprocess(id: i64) -> Result<Option<StoredHistoryRecord>, String> {
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
-        let mut connection = open_connection()?;
-        get_for_reprocess_with_connection(&mut connection, id)
+    with_db("读取待重处理历史", move |conn| {
+        get_for_reprocess_with_connection(conn, id)
     })
     .await
-    .map_err(|error| format!("读取待重处理历史任务失败: {error}"))?
 }
 
 fn release_audio_lease_with_connection(
-    connection: &mut Connection,
+    conn: &mut Connection,
     audio_file: &str,
 ) -> Result<(), String> {
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|error| format!("开始释放历史音频租约事务失败: {error}"))?;
-    transaction
-        .execute(
-            "DELETE FROM history_audio_leases WHERE audio_file = ?1 AND lease_count = 1",
-            params![audio_file],
-        )
-        .map_err(|error| format!("释放历史音频租约失败: {error}"))?;
-    transaction
-        .execute(
-            "UPDATE history_audio_leases SET lease_count = lease_count - 1, updated_at = ?2 WHERE audio_file = ?1 AND lease_count > 1",
-            params![audio_file, now_millis()],
-        )
-        .map_err(|error| format!("递减历史音频租约失败: {error}"))?;
-    transaction
-        .commit()
-        .map_err(|error| format!("提交历史音频租约释放失败: {error}"))?;
-    cleanup_audio_if_unreferenced_with_connection(connection, audio_file);
+    let tx = immediate_tx(conn, "开始释放历史音频租约事务失败")?;
+    tx.execute(
+        "DELETE FROM history_audio_leases WHERE audio_file = ?1 AND lease_count = 1",
+        params![audio_file],
+    )
+    .map_err(db_err("释放历史音频租约失败"))?;
+    tx.execute("UPDATE history_audio_leases SET lease_count = lease_count - 1, updated_at = ?2 WHERE audio_file = ?1 AND lease_count > 1", params![audio_file, now_millis()])
+        .map_err(db_err("递减历史音频租约失败"))?;
+    tx.commit().map_err(db_err("提交历史音频租约释放失败"))?;
+    cleanup_audio_if_unreferenced_with_connection(conn, audio_file);
     Ok(())
 }
 
 pub async fn release_audio_lease(audio_file: String) -> Result<(), String> {
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
-        let mut connection = open_connection()?;
-        release_audio_lease_with_connection(&mut connection, &audio_file)
+    with_db("释放历史音频租约", move |conn| {
+        release_audio_lease_with_connection(conn, &audio_file)
     })
     .await
-    .map_err(|error| format!("释放历史音频租约任务失败: {error}"))?
 }
 
 pub async fn cleanup_audio_if_unreferenced(audio_file: String) -> Result<(), String> {
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
-        let connection = open_connection()?;
-        cleanup_audio_if_unreferenced_with_connection(&connection, &audio_file);
+    with_db("回收未引用历史音频", move |conn| {
+        cleanup_audio_if_unreferenced_with_connection(conn, &audio_file);
         Ok(())
     })
     .await
-    .map_err(|error| format!("回收未引用历史音频任务失败: {error}"))?
 }
 
 pub async fn list(query: HistoryQuery) -> Result<HistoryPage, String> {
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
-        let connection = open_connection()?;
-        let search = query.query.trim().to_string();
-        let mode = query.mode.trim().to_string();
-        let status = query.status.trim().to_string();
+    with_db("查询转写历史", move |conn| {
+        let (search, mode, status) = (query.query.trim(), query.mode.trim(), query.status.trim());
         let limit = query.limit.clamp(1, MAX_PAGE_SIZE);
-        let where_clause = r#"
-            WHERE (
-                ?1 = '' OR text LIKE '%' || ?1 || '%' OR original_text LIKE '%' || ?1 || '%'
-                OR COALESCE(source_text, '') LIKE '%' || ?1 || '%'
-                OR COALESCE(app_process, '') LIKE '%' || ?1 || '%'
-                OR COALESCE(app_window_title, '') LIKE '%' || ?1 || '%'
-            )
-            AND (?2 = '' OR mode = ?2)
-            AND (
-                ?3 = '' OR status = ?3 OR (?3 = 'failed' AND status != 'success')
-            )
-        "#;
-        let total: u64 = connection
-            .query_row(
-                &format!("SELECT COUNT(*) FROM transcription_history {where_clause}"),
-                params![search, mode, status],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|value| u64::try_from(value).unwrap_or_default())
-            .map_err(|error| format!("统计转写历史失败: {error}"))?;
-
-        let sql = format!(
-            "SELECT {HISTORY_COLUMNS} FROM transcription_history {where_clause} \
-             ORDER BY created_at DESC, id DESC LIMIT ?4 OFFSET ?5"
-        );
-        let mut statement = connection
-            .prepare(&sql)
-            .map_err(|error| format!("准备历史查询失败: {error}"))?;
-        let rows = statement
-            .query_map(
-                params![
-                    search,
-                    mode,
-                    status,
-                    i64::from(limit),
-                    i64::from(query.offset)
-                ],
-                map_stored_record,
-            )
-            .map_err(|error| format!("查询转写历史失败: {error}"))?;
-        let items = rows
-            .map(|row| row.map(|stored| stored.record))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("解析转写历史失败: {error}"))?;
+        let where_clause = "WHERE (?1 = '' OR text LIKE '%' || ?1 || '%' OR original_text LIKE '%' || ?1 || '%' OR COALESCE(source_text, '') LIKE '%' || ?1 || '%' OR COALESCE(app_process, '') LIKE '%' || ?1 || '%' OR COALESCE(app_window_title, '') LIKE '%' || ?1 || '%') AND (?2 = '' OR mode = ?2) AND (?3 = '' OR status = ?3 OR (?3 = 'failed' AND status != 'success'))";
+        let total = conn.query_row(&format!("SELECT COUNT(*) FROM transcription_history {where_clause}"), params![search, mode, status], |r| r.get::<_, i64>(0))
+            .map(|v| u64::try_from(v).unwrap_or_default()).map_err(db_err("统计转写历史失败"))?;
+        let mut stmt = conn.prepare(&format!("SELECT {HISTORY_COLUMNS} FROM transcription_history {where_clause} ORDER BY created_at DESC, id DESC LIMIT ?4 OFFSET ?5"))
+            .map_err(db_err("准备历史查询失败"))?;
+        let items = stmt.query_map(params![search, mode, status, i64::from(limit), i64::from(query.offset)], map_stored_record)
+            .map_err(db_err("查询转写历史失败"))?
+            .map(|r| r.map(|s| s.record)).collect::<Result<Vec<_>, _>>().map_err(db_err("解析转写历史失败"))?;
         let has_more = u64::from(query.offset) + (items.len() as u64) < total;
-        Ok(HistoryPage {
-            items,
-            total,
-            has_more,
-        })
-    })
-    .await
-    .map_err(|error| format!("查询转写历史任务失败: {error}"))?
+        Ok(HistoryPage { items, total, has_more })
+    }).await
 }
 
 fn latency_stats(mut values: Vec<u64>) -> LatencyStats {
     if values.is_empty() {
-        return LatencyStats {
-            p50_ms: None,
-            p95_ms: None,
-        };
+        return LatencyStats::default();
     }
-    let p50_index = ((values.len() - 1) as f64 * 0.50).round() as usize;
-    let p95_index = ((values.len() - 1) as f64 * 0.95).round() as usize;
-    let p50_ms = *values.select_nth_unstable(p50_index).1;
-    let p95_ms = *values.select_nth_unstable(p95_index).1;
-    LatencyStats {
-        p50_ms: Some(p50_ms),
-        p95_ms: Some(p95_ms),
-    }
+    let last = (values.len() - 1) as f64;
+    let p50_ms = Some(*values.select_nth_unstable((last * 0.50).round() as usize).1);
+    let p95_ms = Some(*values.select_nth_unstable((last * 0.95).round() as usize).1);
+    LatencyStats { p50_ms, p95_ms }
 }
 
 pub async fn stats() -> Result<HistoryStats, String> {
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
+    run_blocking("统计转写历史", || {
         let mut slot = STATS_CACHE.lock();
         if slot.is_none() {
             *slot = Some(StatsCache {
@@ -636,88 +482,62 @@ pub async fn stats() -> Result<HistoryStats, String> {
         }
         let cache = slot.as_mut().expect("statistics connection initialized");
         let version = stats_data_version(&cache.connection)?;
-        if let Some((cached_version, value)) = &cache.value {
-            if *cached_version == version {
+        if let Some((cached, value)) = &cache.value {
+            if *cached == version {
                 return Ok(value.clone());
             }
         }
-
-        let transaction = cache
+        let tx = cache
             .connection
             .transaction()
-            .map_err(|error| format!("开始历史统计事务失败: {error}"))?;
-        let result = read_stats(&transaction)?;
-        transaction
-            .commit()
-            .map_err(|error| format!("结束历史统计事务失败: {error}"))?;
-        let current_version = stats_data_version(&cache.connection)?;
-        cache.value = (version == current_version).then(|| (version, result.clone()));
+            .map_err(db_err("开始历史统计事务失败"))?;
+        let result = read_stats(&tx)?;
+        tx.commit().map_err(db_err("结束历史统计事务失败"))?;
+        let current = stats_data_version(&cache.connection)?;
+        cache.value = (version == current).then(|| (version, result.clone()));
         Ok(result)
     })
     .await
-    .map_err(|error| format!("统计转写历史任务失败: {error}"))?
 }
 
 fn stats_data_version(connection: &Connection) -> Result<i64, String> {
     connection
-        .pragma_query_value(None, "data_version", |row| row.get(0))
-        .map_err(|error| format!("读取历史数据版本失败: {error}"))
+        .pragma_query_value(None, "data_version", |r| r.get(0))
+        .map_err(db_err("读取历史数据版本失败"))
 }
 
 fn read_stats(connection: &Connection) -> Result<HistoryStats, String> {
     #[cfg(test)]
     tests::record_stats_scan();
-    let (total, success, failed, total_characters) = connection
-        .query_row(
-            r#"
-                SELECT COUNT(*),
-                       SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END),
-                       SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END),
-                       SUM(LENGTH(text))
-                FROM transcription_history
-                "#,
-            [],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Option<i64>>(1)?.unwrap_or_default(),
-                    row.get::<_, Option<i64>>(2)?.unwrap_or_default(),
-                    row.get::<_, Option<i64>>(3)?.unwrap_or_default(),
-                ))
-            },
-        )
-        .map_err(|error| format!("统计历史概览失败: {error}"))?;
-
-    let mut asr = Vec::new();
-    let mut polish = Vec::new();
-    let mut total_latency = Vec::new();
-    let mut statement = connection
-            .prepare(
-                "SELECT asr_ms, polish_ms, total_ms FROM transcription_history WHERE status = 'success'",
-            )
-            .map_err(|error| format!("准备历史延迟统计失败: {error}"))?;
-    let rows = statement
-        .query_map([], |row| {
+    let (total, success, failed, total_characters) = connection.query_row(
+        "SELECT COUNT(*), SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), SUM(LENGTH(text)) FROM transcription_history",
+        [],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or_default(), r.get::<_, Option<i64>>(2)?.unwrap_or_default(), r.get::<_, Option<i64>>(3)?.unwrap_or_default())),
+    ).map_err(db_err("统计历史概览失败"))?;
+    let (mut asr, mut polish, mut total_latency) = (Vec::new(), Vec::new(), Vec::new());
+    let mut stmt = connection.prepare("SELECT asr_ms, polish_ms, total_ms FROM transcription_history WHERE status = 'success'")
+        .map_err(db_err("准备历史延迟统计失败"))?;
+    let rows = stmt
+        .query_map([], |r| {
             Ok((
-                optional_u64(row.get(0)?),
-                optional_u64(row.get(1)?),
-                optional_u64(row.get(2)?),
+                optional_u64(r.get(0)?),
+                optional_u64(r.get(1)?),
+                optional_u64(r.get(2)?),
             ))
         })
-        .map_err(|error| format!("查询历史延迟统计失败: {error}"))?;
+        .map_err(db_err("查询历史延迟统计失败"))?;
     for row in rows {
-        let (asr_ms, polish_ms, total_ms) =
-            row.map_err(|error| format!("解析历史延迟统计失败: {error}"))?;
-        asr.extend(asr_ms);
-        polish.extend(polish_ms);
-        total_latency.extend(total_ms);
+        let (a, p, t) = row.map_err(db_err("解析历史延迟统计失败"))?;
+        asr.extend(a);
+        polish.extend(p);
+        total_latency.extend(t);
     }
-
+    let to_u64 = |v| u64::try_from(v).unwrap_or_default();
     let result = HistoryStats {
-        total: u64::try_from(total).unwrap_or_default(),
-        success: u64::try_from(success).unwrap_or_default(),
-        failed: u64::try_from(failed).unwrap_or_default(),
-        total_characters: u64::try_from(total_characters).unwrap_or_default(),
+        total: to_u64(total),
+        success: to_u64(success),
+        failed: to_u64(failed),
+        total_characters: to_u64(total_characters),
         asr: latency_stats(asr),
         polish: latency_stats(polish),
         total_latency: latency_stats(total_latency),
@@ -728,185 +548,141 @@ fn read_stats(connection: &Connection) -> Result<HistoryStats, String> {
 }
 
 fn cleanup_audio_if_unreferenced_with_connection(connection: &Connection, audio_file: &str) {
-    let transaction =
-        match rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate) {
-            Ok(transaction) => transaction,
-            Err(error) => {
-                log::warn!("锁定历史音频回收失败，保留文件等待重试: {audio_file}: {error}");
-                return;
-            }
-        };
-    let references = transaction.query_row(
+    let tx = match rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
+    {
+        Ok(tx) => tx,
+        Err(e) => return log::warn!("锁定历史音频回收失败，保留文件等待重试: {audio_file}: {e}"),
+    };
+    let refs = tx.query_row(
         "SELECT COUNT(*) FROM transcription_history WHERE audio_file = ?1",
         params![audio_file],
-        |row| row.get::<_, i64>(0),
+        |r| r.get::<_, i64>(0),
     );
-    let leases = transaction.query_row(
+    let leases = tx.query_row(
         "SELECT COALESCE(SUM(lease_count), 0) FROM history_audio_leases WHERE audio_file = ?1",
         params![audio_file],
-        |row| row.get::<_, i64>(0),
+        |r| r.get::<_, i64>(0),
     );
-    let (Ok(references), Ok(leases)) = (references, leases) else {
-        log::warn!("检查历史音频引用失败，保留文件等待下次启动清理: {audio_file}");
+    let (Ok(0), Ok(0)) = (&refs, &leases) else {
+        if refs.is_err() || leases.is_err() {
+            log::warn!("检查历史音频引用失败，保留文件等待下次启动清理: {audio_file}");
+        }
         return;
     };
-    if references != 0 || leases != 0 {
-        return;
-    }
     let Some(path) = safe_audio_path(audio_file) else {
-        log::warn!("拒绝清理非法历史音频路径: {audio_file}");
-        return;
+        return log::warn!("拒绝清理非法历史音频路径: {audio_file}");
     };
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            log::warn!("删除历史音频失败，保留到下次启动重试: {audio_file}: {error}");
+    if let Err(e) = std::fs::remove_file(path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            log::warn!("删除历史音频失败，保留到下次启动重试: {audio_file}: {e}");
         }
     }
 }
 
 fn cleanup_orphan_audio_files_with_connection(connection: &Connection) {
-    let directory = history_audio_dir();
-    let entries = match std::fs::read_dir(&directory) {
+    let entries = match std::fs::read_dir(history_audio_dir()) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => {
-            log::warn!("扫描历史音频目录失败: {error}");
-            return;
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => return log::warn!("扫描历史音频目录失败: {e}"),
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
-            continue;
+        if path.is_file() {
+            if let Some(name) = path.file_name().and_then(|v| v.to_str()) {
+                cleanup_audio_if_unreferenced_with_connection(connection, name);
+            }
         }
-        let Some(file_name) = path.file_name().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        cleanup_audio_if_unreferenced_with_connection(connection, file_name);
     }
 }
 
 pub async fn delete(id: i64) -> Result<bool, String> {
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
-        let mut connection = open_connection()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| format!("开始删除转写历史事务失败: {error}"))?;
-        let audio_file: Option<String> = transaction
+    with_db("删除转写历史", move |conn| {
+        let tx = immediate_tx(conn, "开始删除转写历史事务失败")?;
+        let audio_file: Option<String> = tx
             .query_row(
                 "SELECT audio_file FROM transcription_history WHERE id = ?1",
                 params![id],
-                |row| row.get(0),
+                |r| r.get(0),
             )
             .optional()
-            .map_err(|error| format!("读取待删除历史失败: {error}"))?
+            .map_err(db_err("读取待删除历史失败"))?
             .flatten();
-        let removed = transaction
+        let removed = tx
             .execute(
                 "DELETE FROM transcription_history WHERE id = ?1",
                 params![id],
             )
-            .map_err(|error| format!("删除转写历史失败: {error}"))?
+            .map_err(db_err("删除转写历史失败"))?
             > 0;
-        transaction
-            .commit()
-            .map_err(|error| format!("提交删除转写历史事务失败: {error}"))?;
+        tx.commit().map_err(db_err("提交删除转写历史事务失败"))?;
         if let Some(audio_file) = audio_file {
-            cleanup_audio_if_unreferenced_with_connection(&connection, &audio_file);
+            cleanup_audio_if_unreferenced_with_connection(conn, &audio_file);
         }
         Ok(removed)
     })
     .await
-    .map_err(|error| format!("删除转写历史任务失败: {error}"))?
 }
 
 pub async fn update_total_ms(id: i64, total_ms: u64) -> Result<bool, String> {
     let total_ms = i64::try_from(total_ms).map_err(|_| "历史总耗时超出可保存范围".to_string())?;
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
-        let connection = open_connection()?;
-        connection
-            .execute(
-                "UPDATE transcription_history SET total_ms = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id, total_ms, now_millis()],
-            )
-            .map(|changed| changed > 0)
-            .map_err(|error| format!("更新历史总耗时失败: {error}"))
+    with_db("更新历史总耗时", move |conn| {
+        conn.execute(
+            "UPDATE transcription_history SET total_ms = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, total_ms, now_millis()],
+        )
+        .map(|changed| changed > 0)
+        .map_err(db_err("更新历史总耗时失败"))
     })
     .await
-    .map_err(|error| format!("更新历史总耗时任务失败: {error}"))?
 }
 
 fn cleanup_expired_with_connection(
-    connection: &mut Connection,
+    conn: &mut Connection,
     retention_days: u32,
 ) -> Result<u64, String> {
     if retention_days == 0 {
         return Ok(0);
     }
     let cutoff = now_millis().saturating_sub(i64::from(retention_days) * 86_400_000);
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|error| format!("开始历史清理事务失败: {error}"))?;
-    let mut statement = transaction
-        .prepare(
-            "SELECT DISTINCT audio_file FROM transcription_history \
-             WHERE created_at < ?1 AND audio_file IS NOT NULL",
-        )
-        .map_err(|error| format!("准备历史清理失败: {error}"))?;
-    let audio_files = statement
-        .query_map(params![cutoff], |row| row.get::<_, String>(0))
-        .map_err(|error| format!("查询过期历史音频失败: {error}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("解析过期历史音频失败: {error}"))?;
-    drop(statement);
-    let removed = transaction
+    let tx = immediate_tx(conn, "开始历史清理事务失败")?;
+    let audio_files = {
+        let mut stmt = tx.prepare("SELECT DISTINCT audio_file FROM transcription_history WHERE created_at < ?1 AND audio_file IS NOT NULL")
+            .map_err(db_err("准备历史清理失败"))?;
+        let files = stmt
+            .query_map(params![cutoff], |r| r.get::<_, String>(0))
+            .map_err(db_err("查询过期历史音频失败"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err("解析过期历史音频失败"))?;
+        files
+    };
+    let removed = tx
         .execute(
             "DELETE FROM transcription_history WHERE created_at < ?1",
             params![cutoff],
         )
-        .map_err(|error| format!("清理过期历史失败: {error}"))? as u64;
-    transaction
-        .commit()
-        .map_err(|error| format!("提交历史清理事务失败: {error}"))?;
+        .map_err(db_err("清理过期历史失败"))? as u64;
+    tx.commit().map_err(db_err("提交历史清理事务失败"))?;
     for audio_file in audio_files {
-        cleanup_audio_if_unreferenced_with_connection(connection, &audio_file);
+        cleanup_audio_if_unreferenced_with_connection(conn, &audio_file);
     }
     Ok(removed)
 }
 
 pub async fn cleanup(retention_days: u32) -> Result<u64, String> {
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
-        let mut connection = open_connection()?;
-        cleanup_expired_with_connection(&mut connection, retention_days)
+    with_db("清理历史", move |conn| {
+        cleanup_expired_with_connection(conn, retention_days)
     })
     .await
-    .map_err(|error| format!("清理历史任务失败: {error}"))?
 }
 
 pub async fn all_records() -> Result<Vec<HistoryRecord>, String> {
-    initialize().await?;
-    tokio::task::spawn_blocking(move || {
-        let connection = open_connection()?;
-        let mut statement = connection
-            .prepare(&format!(
-                "SELECT {HISTORY_COLUMNS} FROM transcription_history ORDER BY created_at DESC, id DESC"
-            ))
-            .map_err(|error| format!("准备历史导出失败: {error}"))?;
-        let records = statement
-            .query_map([], map_stored_record)
-            .map_err(|error| format!("查询历史导出数据失败: {error}"))?
-            .map(|row| row.map(|stored| stored.record))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("解析历史导出数据失败: {error}"))?;
-        Ok(records)
-    })
-    .await
-    .map_err(|error| format!("读取历史导出数据任务失败: {error}"))?
+    with_db("读取历史导出数据", |conn| {
+        let mut stmt = conn.prepare(&format!("SELECT {HISTORY_COLUMNS} FROM transcription_history ORDER BY created_at DESC, id DESC"))
+            .map_err(db_err("准备历史导出失败"))?;
+        let records = stmt.query_map([], map_stored_record).map_err(db_err("查询历史导出数据失败"))?
+            .map(|r| r.map(|s| s.record)).collect::<Result<Vec<_>, _>>().map_err(db_err("解析历史导出数据失败"));
+        records
+    }).await
 }
 
 #[cfg(test)]

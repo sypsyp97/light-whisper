@@ -76,15 +76,25 @@ pub async fn set_jev_connection(
     })
 }
 
+fn update_feature_mode(
+    state: &AppState,
+    mode: &str,
+    apply: impl FnOnce(&mut UserProfile, FeatureMode),
+) -> Result<(), String> {
+    let mode = FeatureMode::parse(mode)?;
+    profile_service::update_profile_and_schedule(state, |profile| apply(profile, mode));
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn set_jev_config(
     state: tauri::State<'_, AppState>,
     enabled: bool,
     provider: JevProvider,
 ) -> Result<(), String> {
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.jev.enabled = enabled;
-        profile.jev.provider = provider;
+    profile_service::update_profile_and_schedule(state.inner(), |p| {
+        p.jev.enabled = enabled;
+        p.jev.provider = provider;
     });
     Ok(())
 }
@@ -94,9 +104,7 @@ pub async fn set_jev_provider(
     state: tauri::State<'_, AppState>,
     provider: JevProvider,
 ) -> Result<(), String> {
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.jev.provider = provider;
-    });
+    profile_service::update_profile_and_schedule(state.inner(), |p| p.jev.provider = provider);
     Ok(())
 }
 
@@ -105,13 +113,13 @@ pub async fn set_polish_mode(
     state: tauri::State<'_, AppState>,
     mode: String,
 ) -> Result<(), String> {
-    let mode = FeatureMode::parse(&mode)?;
+    let parsed = FeatureMode::parse(&mode)?;
     state
         .profile
         .ai_polish_enabled
-        .store(mode.enabled(), Ordering::Release);
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.jev.enabled = mode.jev_routing();
+        .store(parsed.enabled(), Ordering::Release);
+    profile_service::update_profile_and_schedule(state.inner(), |p| {
+        p.jev.enabled = parsed.jev_routing()
     });
     Ok(())
 }
@@ -122,9 +130,9 @@ pub async fn set_jev_features(
     correction_review: bool,
     polish_audit: bool,
 ) -> Result<(), String> {
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        profile.jev.correction_review = correction_review;
-        profile.jev.polish_audit = polish_audit;
+    profile_service::update_profile_and_schedule(state.inner(), |p| {
+        p.jev.correction_review = correction_review;
+        p.jev.polish_audit = polish_audit;
     });
     Ok(())
 }
@@ -134,11 +142,7 @@ pub async fn set_screen_context_mode(
     state: tauri::State<'_, AppState>,
     mode: String,
 ) -> Result<(), String> {
-    let mode = FeatureMode::parse(&mode)?;
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        apply_screen_context_mode(profile, mode);
-    });
-    Ok(())
+    update_feature_mode(state.inner(), &mode, apply_screen_context_mode)
 }
 
 #[tauri::command]
@@ -146,11 +150,7 @@ pub async fn set_web_search_mode(
     state: tauri::State<'_, AppState>,
     mode: String,
 ) -> Result<(), String> {
-    let mode = FeatureMode::parse(&mode)?;
-    profile_service::update_profile_and_schedule(state.inner(), |profile| {
-        apply_web_search_mode(profile, mode);
-    });
-    Ok(())
+    update_feature_mode(state.inner(), &mode, apply_web_search_mode)
 }
 
 #[tauri::command]

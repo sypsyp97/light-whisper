@@ -18,13 +18,11 @@ pub(crate) async fn probe_online_asr(
     api_key: &str,
 ) -> Result<(), String> {
     use crate::services::{alibaba_asr_service, glm_asr_service};
-    use crate::state::AppState;
-
-    if api_key.trim().is_empty() {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
         return Err("未配置语音模型 API Key。".into());
     }
-
-    let state = AppState {
+    let state = crate::state::AppState {
         http_client: client.clone(),
         ..Default::default()
     };
@@ -36,7 +34,7 @@ pub(crate) async fn probe_online_asr(
                     &state,
                     TEST_AUDIO.to_vec(),
                     &format!("{base_url}/api/paas/v4/audio/transcriptions"),
-                    api_key.trim(),
+                    api_key,
                 )
                 .await
             }
@@ -45,7 +43,7 @@ pub(crate) async fn probe_online_asr(
                     &state,
                     base_url,
                     model,
-                    api_key.trim(),
+                    api_key,
                     TEST_AUDIO.to_vec(),
                 )
                 .await
@@ -55,7 +53,7 @@ pub(crate) async fn probe_online_asr(
                     &state,
                     base_url,
                     model,
-                    api_key.trim(),
+                    api_key,
                     TEST_AUDIO.to_vec(),
                 )
                 .await
@@ -65,7 +63,7 @@ pub(crate) async fn probe_online_asr(
     })
     .await
     .map_err(|_| "语音模型测试超时（60 秒），请检查网络后重试。".to_string())?
-    .map_err(|error| connection_error(&error.to_string()))?;
+    .map_err(|e| connection_error(&e.to_string()))?;
     if !result.success || result.text.trim().is_empty() {
         return Err("语音模型未能识别内置测试语音，请检查模型配置。".into());
     }
@@ -74,40 +72,41 @@ pub(crate) async fn probe_online_asr(
 
 pub(crate) fn connection_error(message: &str) -> String {
     for prefix in ["API 返回错误 ", "HTTP "] {
-        if let Some((_, rest)) = message.split_once(prefix) {
-            if let Some(code) = rest.split(|c: char| !c.is_ascii_digit()).next() {
-                if code.len() == 3 {
-                    let hint = match code {
-                        "400" | "422" => "请求参数不被支持，请检查模型名称和接口协议。",
-                        "401" => "认证失败，请检查 API Key 或重新登录。",
-                        "402" => "账户余额或额度不足，请检查服务商账户。",
-                        "403" => "无访问权限，请检查模型权限、地区和账户限制。",
-                        "404" => "模型或接口不存在，请检查模型名称和 API 地址。",
-                        "429" => "请求受限，请检查额度或稍后重试。",
-                        _ => "服务请求失败，请检查服务状态后重试。",
-                    };
-                    return format!("HTTP {code}：{hint}");
-                }
-            }
+        if let Some(code) = message
+            .split_once(prefix)
+            .and_then(|(_, r)| r.split(|c: char| !c.is_ascii_digit()).next())
+            .filter(|c| c.len() == 3)
+        {
+            let hint = match code {
+                "400" | "422" => "请求参数不被支持，请检查模型名称和接口协议。",
+                "401" => "认证失败，请检查 API Key 或重新登录。",
+                "402" => "账户余额或额度不足，请检查服务商账户。",
+                "403" => "无访问权限，请检查模型权限、地区和账户限制。",
+                "404" => "模型或接口不存在，请检查模型名称和 API 地址。",
+                "429" => "请求受限，请检查额度或稍后重试。",
+                _ => "服务请求失败，请检查服务状态后重试。",
+            };
+            return format!("HTTP {code}：{hint}");
         }
     }
     let lower = message.to_ascii_lowercase();
     if message.contains("语音识别正在进行") {
-        "语音识别正在进行，请稍后测试。".into()
+        "语音识别正在进行，请稍后测试。"
     } else if message.contains("语音引擎已切换") {
-        "语音引擎已切换，请重新测试。".into()
+        "语音引擎已切换，请重新测试。"
     } else if lower.contains("timeout") || lower.contains("timed out") || message.contains("超时")
     {
-        "模型响应超时，请检查网络或稍后重试。".into()
+        "模型响应超时，请检查网络或稍后重试。"
     } else if message.contains("API Key 包含非法字符") || message.contains("请求头") {
-        "认证信息格式无效，请检查 API Key。".into()
+        "认证信息格式无效，请检查 API Key。"
     } else if message.contains("请求失败") || message.contains("连接失败") {
-        "连接失败，请检查网络、代理、证书和 API 地址。".into()
+        "连接失败，请检查网络、代理、证书和 API 地址。"
     } else if message.contains("响应为空") {
-        "模型未返回可用内容，请检查模型配置后重试。".into()
+        "模型未返回可用内容，请检查模型配置后重试。"
     } else {
-        "模型响应无效或未完成，请检查模型和接口协议后重试。".into()
+        "模型响应无效或未完成，请检查模型和接口协议后重试。"
     }
+    .into()
 }
 
 pub(crate) async fn probe_llm(
@@ -157,7 +156,7 @@ pub(crate) async fn probe_llm(
     })
     .await
     .map_err(|_| "模型测试超时（30 秒），请检查网络或稍后重试。".to_string())?
-    .map_err(|error| connection_error(&error))
+    .map_err(|e| connection_error(&e))
 }
 
 pub(crate) async fn probe_decision(
@@ -166,17 +165,10 @@ pub(crate) async fn probe_decision(
     api_key: &str,
 ) -> Result<(), String> {
     jev_tasks::evaluate_with_warning(
-        client,
-        config,
-        api_key,
+        client, config, api_key,
         serde_json::json!({"text": "Hello.", "polishing_policy": "Keep clear, grammatical text unchanged."}),
-        jev_service::route_questions(),
-        jev_service::REQUEST_TIMEOUT,
-        None,
-    )
-    .await?
-    .ok_or_else(|| "决策模型未返回有效结果。".to_string())
-    .map(|_| ())
+        jev_service::route_questions(), jev_service::REQUEST_TIMEOUT, None,
+    ).await?.ok_or_else(|| "决策模型未返回有效结果。".to_string()).map(|_| ())
 }
 
 #[cfg(test)]

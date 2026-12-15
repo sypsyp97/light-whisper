@@ -39,18 +39,15 @@ fn resolve_capture_start_error(
 fn emit_recording_state(
     app_handle: &tauri::AppHandle,
     snapshot: &RecordingSnapshot,
-    is_starting: bool,
-    is_recording: bool,
-    is_processing: bool,
     error: Option<&str>,
 ) {
     let mut payload = serde_json::json!({
         "sessionId": snapshot.session_id,
         "revision": snapshot.revision,
         "phase": snapshot.phase,
-        "isStarting": is_starting,
-        "isRecording": is_recording,
-        "isProcessing": is_processing,
+        "isStarting": snapshot.phase == RecordingPhase::Starting,
+        "isRecording": snapshot.phase == RecordingPhase::Recording,
+        "isProcessing": snapshot.phase == RecordingPhase::Processing,
         "mode": snapshot.mode,
     });
     if let Some(error) = error {
@@ -61,7 +58,7 @@ fn emit_recording_state(
 
 fn emit_start_error(app_handle: &tauri::AppHandle, snapshot: &RecordingSnapshot, error: &str) {
     audio_service::flush_pending_paste(app_handle);
-    emit_recording_state(app_handle, snapshot, false, false, false, Some(error));
+    emit_recording_state(app_handle, snapshot, Some(error));
     let _ = app_handle.emit(
         "recording-outcome",
         serde_json::json!({
@@ -73,6 +70,15 @@ fn emit_start_error(app_handle: &tauri::AppHandle, snapshot: &RecordingSnapshot,
             "detail": error,
         }),
     );
+}
+
+fn hide_subtitle_now(
+    app_handle: &tauri::AppHandle,
+    session_id: u64,
+    show_gen: u64,
+    mode: RecordingMode,
+) {
+    crate::commands::window::schedule_subtitle_hide(app_handle, session_id, show_gen, mode, 0);
 }
 
 struct DictationPolishCleanup<'a>(&'a crate::state::app_state::RecordingState, u64);
@@ -87,7 +93,6 @@ pub(crate) async fn start_recording_inner(
     app_handle: tauri::AppHandle,
     state: &AppState,
     trigger: RecordingTrigger,
-
     edit_grab: Option<tokio::task::JoinHandle<Option<String>>>,
 ) -> Result<u64, AppError> {
     start_recording_with_start_owner(app_handle, state, trigger, edit_grab, None).await
@@ -101,7 +106,6 @@ pub(crate) async fn start_recording_with_start_owner(
     start_owner: Option<(Arc<crate::commands::hotkey::HotkeyStartOwner>, u64)>,
 ) -> Result<u64, AppError> {
     let lifecycle_guard = state.engine.funasr_lifecycle_op.lock().await;
-
     let paste_guard = state.recording.paste_dispatch.lock().await;
     if !state.is_funasr_ready() {
         return Err(AppError::Audio(RECORDING_NOT_READY_ERROR.into()));
@@ -120,7 +124,6 @@ pub(crate) async fn start_recording_with_start_owner(
             .session_counter
             .fetch_add(1, Ordering::Relaxed)
             + 1;
-
         if start_owner
             .as_ref()
             .is_some_and(|(owner, generation)| !owner.bind(*generation, session_id))
@@ -158,21 +161,16 @@ pub(crate) async fn start_recording_with_start_owner(
     drop(paste_guard);
     drop(lifecycle_guard);
 
-    emit_recording_state(&app_handle, &starting_snapshot, true, false, false, None);
+    emit_recording_state(&app_handle, &starting_snapshot, None);
 
-    let show_task = {
-        let app = app_handle.clone();
-        tauri::async_runtime::spawn(async move {
-            crate::commands::window::show_subtitle_window_for_session(app, session_id, show_gen)
-                .await
-        })
-    };
+    let show_app = app_handle.clone();
+    let show_task = tauri::async_runtime::spawn(async move {
+        crate::commands::window::show_subtitle_window_for_session(show_app, session_id, show_gen)
+            .await
+    });
 
-    let samples: Arc<parking_lot::Mutex<Vec<i16>>> =
-        Arc::new(parking_lot::Mutex::new(Vec::with_capacity(16000 * 30)));
-    let interim_cache: Arc<parking_lot::Mutex<Option<crate::state::InterimCache>>> =
-        Arc::new(parking_lot::Mutex::new(None));
-
+    let samples = Arc::new(parking_lot::Mutex::new(Vec::with_capacity(16000 * 30)));
+    let interim_cache = Arc::new(parking_lot::Mutex::new(None));
     let capture_task = {
         let capture_stop = stop_flag.clone();
         let capture_samples = samples.clone();
@@ -191,13 +189,12 @@ pub(crate) async fn start_recording_with_start_owner(
         Ok(Err(err)) => log::warn!("显示字幕窗口失败（录音继续）: {}", err),
         Err(err) => log::warn!("字幕窗口显示任务异常结束（录音继续）: {}", err),
     }
-    let capture_result = match capture_task.await {
-        Ok(result) => result,
-        Err(err) => Err(AppError::Audio(format!("录音启动任务异常结束: {}", err))),
-    };
+    let capture_result = capture_task
+        .await
+        .unwrap_or_else(|err| Err(AppError::Audio(format!("录音启动任务异常结束: {}", err))));
 
     if stop_flag.load(Ordering::Acquire) {
-        if let Ok((audio_thread, actual_sample_rate)) = capture_result {
+        if let Ok((audio_thread, sample_rate)) = capture_result {
             audio_service::discard_recording(RecordingSession {
                 session_id,
                 subtitle_show_gen: show_gen,
@@ -205,24 +202,18 @@ pub(crate) async fn start_recording_with_start_owner(
                 stop_flag,
                 stop_notify,
                 samples,
-                sample_rate: actual_sample_rate,
+                sample_rate,
                 audio_thread: Some(audio_thread),
                 interim_task: None,
                 native_recording: None,
                 interim_cache,
-                foreground_app: foreground_app.clone(),
+                foreground_app,
                 paste_target,
                 edit_grab: edit_grab.take(),
             })
             .await;
         }
-        crate::commands::window::schedule_subtitle_hide(
-            &app_handle,
-            session_id,
-            show_gen,
-            trigger.mode(),
-            0,
-        );
+        hide_subtitle_now(&app_handle, session_id, show_gen, trigger.mode());
         return Err(AppError::Audio(RECORDING_START_CANCELLED_ERROR.into()));
     }
 
@@ -238,28 +229,22 @@ pub(crate) async fn start_recording_with_start_owner(
                 );
                 let resolution =
                     resolve_capture_start_error(stop_flag.load(Ordering::Acquire), owns_start);
-                let snapshot = if resolution == CaptureStartErrorResolution::StartError {
-                    *guard = None;
-                    state.recording.transition_snapshot_while_recording_locked(
-                        session_id,
-                        RecordingPhase::Outcome,
-                        trigger.mode(),
-                        Some(RecordingOutcomeKind::StartError),
-                        Some(&detail),
-                    )
-                } else {
-                    None
-                };
+                let snapshot = (resolution == CaptureStartErrorResolution::StartError)
+                    .then(|| {
+                        *guard = None;
+                        state.recording.transition_snapshot_while_recording_locked(
+                            session_id,
+                            RecordingPhase::Outcome,
+                            trigger.mode(),
+                            Some(RecordingOutcomeKind::StartError),
+                            Some(&detail),
+                        )
+                    })
+                    .flatten();
                 (resolution, snapshot)
             };
             if resolution == CaptureStartErrorResolution::Cancelled {
-                crate::commands::window::schedule_subtitle_hide(
-                    &app_handle,
-                    session_id,
-                    show_gen,
-                    trigger.mode(),
-                    0,
-                );
+                hide_subtitle_now(&app_handle, session_id, show_gen, trigger.mode());
                 return Err(AppError::Audio(RECORDING_START_CANCELLED_ERROR.into()));
             }
             if let Some(snapshot) = outcome_snapshot {
@@ -331,21 +316,21 @@ pub(crate) async fn start_recording_with_start_owner(
         let mut guard = state.recording.recording.lock();
         match guard.as_ref() {
             Some(RecordingSlot::Starting(p)) if p.session_id == session_id => {
-                if let Some(s) = session.take() {
-                    *guard = Some(RecordingSlot::Active(s));
-                }
+                *guard = session.take().map(RecordingSlot::Active);
                 let slot_snapshot = guard
                     .as_ref()
                     .expect("active slot was just installed")
                     .snapshot(0);
-                let snapshot = state.recording.transition_snapshot_while_recording_locked(
-                    session_id,
-                    slot_snapshot.phase,
-                    slot_snapshot.mode,
+                (
                     None,
-                    None,
-                );
-                (None, snapshot)
+                    state.recording.transition_snapshot_while_recording_locked(
+                        session_id,
+                        slot_snapshot.phase,
+                        slot_snapshot.mode,
+                        None,
+                        None,
+                    ),
+                )
             }
             _ => (session.take(), None),
         }
@@ -355,18 +340,12 @@ pub(crate) async fn start_recording_with_start_owner(
         s.stop_flag.store(true, Ordering::Relaxed);
         s.stop_notify.notify_waiters();
         audio_service::discard_recording(s).await;
-        crate::commands::window::schedule_subtitle_hide(
-            &app_handle,
-            session_id,
-            show_gen,
-            trigger.mode(),
-            0,
-        );
+        hide_subtitle_now(&app_handle, session_id, show_gen, trigger.mode());
         return Err(AppError::Audio(RECORDING_START_CANCELLED_ERROR.into()));
     }
 
     if let Some(snapshot) = recording_snapshot {
-        emit_recording_state(&app_handle, &snapshot, false, true, false, None);
+        emit_recording_state(&app_handle, &snapshot, None);
     }
 
     if state.ui.sound_enabled.load(Ordering::Acquire) {
@@ -391,48 +370,38 @@ pub(crate) async fn stop_recording_inner(
 ) -> Result<Option<u64>, AppError> {
     let (recording, transition) = {
         let mut guard = state.recording.recording.lock();
-        if let Some((expected_session_id, expected_trigger)) = expected_session {
-            let matches_expected = guard.as_ref().is_some_and(|slot| {
-                slot.session_id() == expected_session_id && slot.trigger() == expected_trigger
-            });
-            if !matches_expected {
+        if let Some((expected_id, expected_trigger)) = expected_session {
+            if !guard
+                .as_ref()
+                .is_some_and(|s| s.session_id() == expected_id && s.trigger() == expected_trigger)
+            {
                 return Ok(None);
             }
         }
         let recording = guard.take();
-        if let Some(slot) = recording.as_ref() {
-            match slot {
-                RecordingSlot::Starting(pending) => {
-                    pending.stop_flag.store(true, Ordering::Release);
-                    pending.stop_notify.notify_waiters();
-                }
-                RecordingSlot::Active(session) => {
-                    session.stop_flag.store(true, Ordering::Release);
-                    session.stop_notify.notify_waiters();
-                }
-            }
-        }
-        let transition = match recording.as_ref() {
-            Some(RecordingSlot::Starting(p)) => {
-                state.recording.transition_snapshot_while_recording_locked(
+        let transition = recording.as_ref().and_then(|slot| {
+            let (stop_flag, stop_notify, sid, phase, mode) = match slot {
+                RecordingSlot::Starting(p) => (
+                    &p.stop_flag,
+                    &p.stop_notify,
                     p.session_id,
                     RecordingPhase::Idle,
                     p.trigger.mode(),
-                    None,
-                    None,
-                )
-            }
-            Some(RecordingSlot::Active(session)) => {
-                state.recording.transition_snapshot_while_recording_locked(
-                    session.session_id,
+                ),
+                RecordingSlot::Active(s) => (
+                    &s.stop_flag,
+                    &s.stop_notify,
+                    s.session_id,
                     RecordingPhase::Processing,
-                    session.trigger.mode(),
-                    None,
-                    None,
-                )
-            }
-            None => None,
-        };
+                    s.trigger.mode(),
+                ),
+            };
+            stop_flag.store(true, Ordering::Release);
+            stop_notify.notify_waiters();
+            state
+                .recording
+                .transition_snapshot_while_recording_locked(sid, phase, mode, None, None)
+        });
         (recording, transition)
     };
 
@@ -446,14 +415,13 @@ pub(crate) async fn stop_recording_inner(
         Some(RecordingSlot::Starting(p)) => {
             log::info!("录音启动阶段已取消 (session {})", p.session_id);
             if let Some(snapshot) = transition.as_ref() {
-                emit_recording_state(&app_handle, snapshot, false, false, false, None);
+                emit_recording_state(&app_handle, snapshot, None);
             }
-            crate::commands::window::schedule_subtitle_hide(
+            hide_subtitle_now(
                 &app_handle,
                 p.session_id,
                 p.subtitle_show_gen,
                 p.trigger.mode(),
-                0,
             );
             return Ok(Some(p.session_id));
         }
@@ -470,7 +438,7 @@ pub(crate) async fn stop_recording_inner(
     }
     log::info!("正在停止录音 (session {})", session_id);
     if let Some(snapshot) = transition.as_ref() {
-        emit_recording_state(&app_handle, snapshot, false, false, true, None);
+        emit_recording_state(&app_handle, snapshot, None);
     }
 
     tokio::spawn(async move {

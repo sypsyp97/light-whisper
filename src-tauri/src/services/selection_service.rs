@@ -299,6 +299,27 @@ pub fn start_selection_window_drag(app_handle: &tauri::AppHandle) -> Result<(), 
     }
 }
 
+fn set_window_bounds(
+    window: &tauri::WebviewWindow,
+    logical_width: f64,
+    logical_height: f64,
+    x: i32,
+    y: i32,
+    pos_err: &str,
+) -> Result<(), String> {
+    window
+        .set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            logical_width,
+            logical_height,
+        )))
+        .map_err(|e| tauri_error("调整划词助手窗口尺寸失败", e))?;
+    window
+        .set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+            x, y,
+        )))
+        .map_err(|e| tauri_error(pos_err, e))
+}
+
 pub fn set_selection_window_expanded(
     app_handle: &tauri::AppHandle,
     expanded: bool,
@@ -306,57 +327,44 @@ pub fn set_selection_window_expanded(
     let window = app_handle
         .get_webview_window(OVERLAY_LABEL)
         .ok_or_else(|| "划词助手窗口不存在".to_string())?;
-    let current_position = window
+    let pos = window
         .outer_position()
-        .map_err(|error| tauri_error("读取划词助手当前位置失败", error))?;
-    let (logical_width, logical_height) = selection_window_size(expanded);
-    let (x, y) = if let Some(monitor) = window
+        .map_err(|e| tauri_error("读取划词助手当前位置失败", e))?;
+    let (w, h) = selection_window_size(expanded);
+    let (x, y) = match window
         .current_monitor()
-        .map_err(|error| tauri_error("读取划词助手所在显示器失败", error))?
+        .map_err(|e| tauri_error("读取划词助手所在显示器失败", e))?
     {
-        let monitor_position = monitor.position();
-        let monitor_size = monitor.size();
-        let scale = monitor.scale_factor();
-        clamp_window_top_left(
-            current_position.x,
-            current_position.y,
-            monitor_position.x,
-            monitor_position.y,
-            monitor_size.width as i32,
-            monitor_size.height as i32,
-            (logical_width * scale).round() as i32,
-            (logical_height * scale).round() as i32,
-        )
-    } else {
-        (current_position.x, current_position.y)
+        Some(m) => {
+            let (mp, ms, scale) = (m.position(), m.size(), m.scale_factor());
+            clamp_window_top_left(
+                pos.x,
+                pos.y,
+                mp.x,
+                mp.y,
+                ms.width as i32,
+                ms.height as i32,
+                (w * scale).round() as i32,
+                (h * scale).round() as i32,
+            )
+        }
+        None => (pos.x, pos.y),
     };
-
-    if expanded {
-        window
-            .set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize::new(
-                420.0, 260.0,
-            ))))
-            .map_err(|error| tauri_error("设置划词助手最小尺寸失败", error))?;
-    } else {
-        window
-            .set_min_size(None::<tauri::Size>)
-            .map_err(|error| tauri_error("清除划词助手最小尺寸失败", error))?;
-    }
+    let min_size = expanded.then(|| tauri::Size::Logical(tauri::LogicalSize::new(420.0, 260.0)));
+    window.set_min_size(min_size).map_err(|e| {
+        tauri_error(
+            if expanded {
+                "设置划词助手最小尺寸失败"
+            } else {
+                "清除划词助手最小尺寸失败"
+            },
+            e,
+        )
+    })?;
     window
         .set_resizable(expanded)
-        .map_err(|error| tauri_error("切换划词助手缩放状态失败", error))?;
-
-    window
-        .set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-            logical_width,
-            logical_height,
-        )))
-        .map_err(|error| tauri_error("调整划词助手窗口尺寸失败", error))?;
-    window
-        .set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
-            x, y,
-        )))
-        .map_err(|error| tauri_error("保持划词助手窗口位置失败", error))?;
+        .map_err(|e| tauri_error("切换划词助手缩放状态失败", e))?;
+    set_window_bounds(&window, w, h, x, y, "保持划词助手窗口位置失败")?;
     show_without_activation(&window);
     Ok(())
 }
@@ -392,8 +400,7 @@ fn show_selection(
     show_without_activation(&window);
     window
         .emit_to(OVERLAY_LABEL, "selection-detected", selection)
-        .map_err(|error| tauri_error("发送划词状态失败", error))?;
-    Ok(())
+        .map_err(|e| tauri_error("发送划词状态失败", e))
 }
 
 fn position_window(
@@ -402,56 +409,44 @@ fn position_window(
     gesture: SelectionGesture,
     expanded: bool,
 ) -> Result<(), String> {
-    let (logical_width, logical_height) = selection_window_size(expanded);
+    let (w, h) = selection_window_size(expanded);
     let monitors = app_handle
         .available_monitors()
-        .map_err(|error| tauri_error("读取显示器布局失败", error))?;
+        .map_err(|e| tauri_error("读取显示器布局失败", e))?;
     let monitor = monitors
         .iter()
-        .find(|monitor| {
-            let position = monitor.position();
-            let size = monitor.size();
-            gesture.end.x >= position.x
-                && gesture.end.x < position.x + size.width as i32
-                && gesture.end.y >= position.y
-                && gesture.end.y < position.y + size.height as i32
+        .find(|m| {
+            let (p, s) = (m.position(), m.size());
+            gesture.end.x >= p.x
+                && gesture.end.x < p.x + s.width as i32
+                && gesture.end.y >= p.y
+                && gesture.end.y < p.y + s.height as i32
         })
         .or_else(|| monitors.first());
-
-    let (x, y) = if let Some(monitor) = monitor {
-        let position = monitor.position();
-        let size = monitor.size();
-        let scale = monitor.scale_factor();
-        let width = (logical_width * scale).round() as i32;
-        let height = (logical_height * scale).round() as i32;
-        let fallback_area = WorkArea {
-            x: position.x,
-            y: position.y,
-            width: size.width as i32,
-            height: size.height as i32,
+    let (x, y) = if let Some(m) = monitor {
+        let (p, s, scale) = (m.position(), m.size(), m.scale_factor());
+        let fallback = WorkArea {
+            x: p.x,
+            y: p.y,
+            width: s.width as i32,
+            height: s.height as i32,
         };
-        let area = monitor_work_area(gesture.end).unwrap_or(fallback_area);
-        let (x, y, _) = compute_selection_window_position(gesture, area, width, height, scale);
+        let area = monitor_work_area(gesture.end).unwrap_or(fallback);
+        let (x, y, _) = compute_selection_window_position(
+            gesture,
+            area,
+            (w * scale).round() as i32,
+            (h * scale).round() as i32,
+            scale,
+        );
         (x, y)
     } else {
         (
-            gesture.end.x - (logical_width / 2.0).round() as i32,
+            gesture.end.x - (w / 2.0).round() as i32,
             gesture.end.y + CURSOR_GAP_LOGICAL.round() as i32,
         )
     };
-
-    window
-        .set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-            logical_width,
-            logical_height,
-        )))
-        .map_err(|error| tauri_error("调整划词助手窗口尺寸失败", error))?;
-    window
-        .set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
-            x, y,
-        )))
-        .map_err(|error| tauri_error("定位划词助手窗口失败", error))?;
-    Ok(())
+    set_window_bounds(window, w, h, x, y, "定位划词助手窗口失败")
 }
 
 fn selection_window_size(expanded: bool) -> (f64, f64) {
