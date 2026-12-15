@@ -15,10 +15,10 @@ use tokio::process::{Child, Command};
 use super::{local_itn_guard, local_itn_identifiers, local_itn_model};
 
 const RUNTIME_PATH: &str = "resources/itn";
-const MODEL_FILE: &str = "qwen3-itn-r2-bf16.gguf";
-const MODEL_URL: &str = "https://huggingface.co/yipengsun/light-whisper-itn/resolve/d8d1746c941903a387ae0cdd22a4c9ccf42c63aa/qwen3-itn-r2-bf16.gguf";
-const MODEL_BYTES: u64 = 1_198_182_080;
-const MODEL_SHA256: &str = "c5d6f2eeed791b97bd332dd713f68c38352387572acabd58758534e331725d76";
+const MODEL_FILE: &str = "qwen3-itn-r2-q8_0.gguf";
+const MODEL_URL: &str = "https://huggingface.co/yipengsun/light-whisper-itn/resolve/6321f14ff95f4b0bc9f1e4c45e5f67117b72dc38/qwen3-itn-r2-q8_0.gguf";
+const MODEL_BYTES: u64 = 639_446_720;
+const MODEL_SHA256: &str = "3ad44828e9a9b5b8245639f62ec233a32c27cae19e5b3bc9c41170733d3d35bd";
 const SERVER_FILE: &str = "llama-server.exe";
 const MAX_INPUT_BYTES: usize = 1200;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
@@ -369,4 +369,26 @@ pub(crate) async fn prepare<'a>(
         local.completion(resource_root?, source).await
     })
     .await
+}
+
+#[cfg(test)]
+mod release_pin {
+    use super::*;
+
+    #[test]
+    fn release_pins_verified_q8_artifact() {
+        assert_eq!(MODEL_FILE, "qwen3-itn-r2-q8_0.gguf");
+        let path = MODEL_URL
+            .strip_prefix("https://huggingface.co/yipengsun/light-whisper-itn/resolve/")
+            .unwrap();
+        let (revision, file) = path.split_once('/').unwrap();
+        assert_eq!(file, MODEL_FILE);
+        assert_eq!(revision.len(), 40);
+        assert!(revision.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(MODEL_BYTES, 639_446_720);
+        assert_eq!(
+            MODEL_SHA256,
+            "3ad44828e9a9b5b8245639f62ec233a32c27cae19e5b3bc9c41170733d3d35bd"
+        );
+    }
 }

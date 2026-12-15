@@ -2895,7 +2895,7 @@ export default function SettingsPage({
             </div>
             {numberFormatting && numberModel !== null && (
               <div className="settings-row">
-                <span className="settings-option-desc">1.2 GB</span>
+                <span className="settings-option-desc">Q8_0 · 639 MB</span>
                 {numberModel === true ? (
                   <span role="status">{t("settings.localNumberModelReady")}</span>
                 ) : (

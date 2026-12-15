@@ -2,13 +2,20 @@
 
 ## Release r2
 
-The [published BF16 GGUF](https://huggingface.co/yipengsun/light-whisper-itn)
+The [Q8_0 model](https://huggingface.co/yipengsun/light-whisper-itn)
 is an optional text formatter for Mandarin dictation, including device names
 and software versions spoken with mixed-language number readings. The
 Windows installer carries the CPU inference runtime. Enable **Local number
 formatting** in **Settings → Input Method** and select **Download from
 Hugging Face** to install the model. The rules remain available offline
-before the download.
+before the download. Version 1.8.5 requires a one-time 639 MB download
+even if you previously downloaded BF16. The older file remains available
+for earlier versions.
+
+Q8_0 is a llama.cpp quantization of the same r2 weights. On a local Windows
+CPU run with application checks enabled, both files produced identical final
+text on 141 inputs and matched 137 targets. This comparison covers only
+those inputs.
 
 The public weights start from the original Qwen3-0.6B checkpoint. Rank-8
 LoRA with alpha 16 trains in BF16 on synthetic spoken and written text pairs,

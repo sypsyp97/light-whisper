@@ -2046,6 +2046,7 @@ describe("SettingsPage local number formatting", () => {
     expect(tauriMock.localNumberModel).toHaveBeenCalledWith(false);
     expect(tauriMock.localNumberModel).not.toHaveBeenCalledWith(true);
     const button = await screen.findByRole("button", download);
+    expect(within(control.closest("section")!).getByText("Q8_0 · 639 MB")).toBeVisible();
     fireEvent.click(button);
     expect(button).toBeDisabled();
     fireEvent.click(button);
