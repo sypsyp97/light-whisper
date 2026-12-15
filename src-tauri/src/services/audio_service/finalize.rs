@@ -612,7 +612,7 @@ pub async fn finalize_recording(
             .screen_context_enabled
             .unwrap_or(default_screen_context);
         let requested_polish_screen_context =
-            !(screen_routing_enabled && !screen_context_explicit) && assistant_screen_context;
+            (!screen_routing_enabled || screen_context_explicit) && assistant_screen_context;
         let assistant_request_context = assistant_service::AssistantRequestContext::for_recording(
             assistant_screen_context,
             foreground_app.clone(),

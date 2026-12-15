@@ -872,11 +872,14 @@ where
 
 #[cfg(target_os = "windows")]
 fn allocate_reg_hotkey_id(next: &AtomicU32) -> Option<i32> {
-    next.try_update(Ordering::AcqRel, Ordering::Acquire, |id| {
-        (id <= 0xBFFF).then(|| id + 1)
-    })
-    .ok()
-    .map(|id| id as i32)
+    let mut id = next.load(Ordering::Acquire);
+    while id <= 0xBFFF {
+        match next.compare_exchange_weak(id, id + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Some(id as i32),
+            Err(actual) => id = actual,
+        }
+    }
+    None
 }
 
 #[cfg(target_os = "windows")]
@@ -1667,10 +1670,44 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn registration_id_exhaustion_does_not_wrap() {
-        let next = super::AtomicU32::new(0xBFFF);
+        let next = super::AtomicU32::new(0xBFFE);
+        assert_eq!(super::allocate_reg_hotkey_id(&next), Some(0xBFFE));
         assert_eq!(super::allocate_reg_hotkey_id(&next), Some(0xBFFF));
+        assert_eq!(next.load(Ordering::Acquire), 0xC000);
         assert_eq!(super::allocate_reg_hotkey_id(&next), None);
         assert_eq!(super::allocate_reg_hotkey_id(&next), None);
+        assert_eq!(next.load(Ordering::Acquire), 0xC000);
+
+        let next = super::AtomicU32::new(u32::MAX);
+        assert_eq!(super::allocate_reg_hotkey_id(&next), None);
+        assert_eq!(next.load(Ordering::Acquire), u32::MAX);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn registration_ids_are_unique_under_contention() {
+        const CALLERS: usize = 16;
+        for (start, end) in [(1, 17), (0xBFFC, 0xC000)] {
+            let next = super::AtomicU32::new(start);
+            let barrier = std::sync::Barrier::new(CALLERS);
+            let results = std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for _ in 0..CALLERS {
+                    handles.push(scope.spawn(|| {
+                        barrier.wait();
+                        super::allocate_reg_hotkey_id(&next)
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            let mut ids: Vec<_> = results.into_iter().flatten().collect();
+            ids.sort_unstable();
+            assert_eq!(ids, (start as i32..end as i32).collect::<Vec<_>>());
+            assert_eq!(next.load(Ordering::Acquire), end);
+        }
     }
 
     #[test]
