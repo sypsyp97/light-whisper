@@ -25,6 +25,7 @@ const XAI: &str = "xai";
 const DEEPSEEK: &str = "deepseek";
 const SILICONFLOW: &str = "siliconflow";
 const OPENROUTER: &str = "openrouter";
+const TRUSTEDROUTER: &str = "trustedrouter";
 const CUSTOM: &str = "custom";
 
 const PRESET_PROVIDERS: &[&str] = &[
@@ -34,6 +35,7 @@ const PRESET_PROVIDERS: &[&str] = &[
     DEEPSEEK,
     SILICONFLOW,
     OPENROUTER,
+    TRUSTEDROUTER,
     CUSTOM,
 ];
 
@@ -78,6 +80,11 @@ fn default_endpoint_parts(provider: &str) -> (&'static str, &'static str, u64) {
         OPENROUTER => (
             "https://openrouter.ai/api",
             "~deepseek/deepseek-flash-latest",
+            10,
+        ),
+        TRUSTEDROUTER => (
+            "https://api.trustedrouter.com",
+            "deepseek/deepseek-v4.1-flash",
             10,
         ),
         CUSTOM => ("http://127.0.0.1:8000", "gpt-6-luna", 10),
@@ -579,6 +586,12 @@ pub fn is_openrouter_like_endpoint(endpoint: &LlmEndpoint) -> bool {
         && (endpoint.provider == OPENROUTER || endpoint_host_matches(endpoint, "openrouter.ai"))
 }
 
+pub fn is_trustedrouter_like_endpoint(endpoint: &LlmEndpoint) -> bool {
+    endpoint.api_format == ApiFormat::OpenaiCompat
+        && (endpoint.provider == TRUSTEDROUTER
+            || endpoint_host_matches(endpoint, "api.trustedrouter.com"))
+}
+
 const GPT5_EFFORTS: &[&str] = &["minimal", "low", "medium", "high"];
 const GPT5_1_EFFORTS: &[&str] = &["none", "low", "medium", "high"];
 const GPT5_2_54_EFFORTS: &[&str] = &["none", "low", "medium", "high", "xhigh"];
@@ -706,6 +719,7 @@ enum ReasoningControlKind {
     CerebrasGlmToggle,
     VolcengineThinkingType,
     OpenRouterReasoning,
+    TrustedRouterReasoning,
     AutoOpenaiCompat,
 }
 
@@ -748,6 +762,10 @@ impl ReasoningControlKind {
                 "openrouter_reasoning",
                 "当前是 OpenRouter 端点，使用统一 reasoning 参数；关闭档下发 reasoning.enabled=false，其余档位映射为 reasoning.effort。",
             ),
+            Self::TrustedRouterReasoning => (
+                "trustedrouter_reasoning",
+                "当前是 TrustedRouter 端点，使用统一 reasoning 参数；关闭档下发 reasoning.enabled=false，其余档位映射为 reasoning.effort。",
+            ),
             Self::AutoOpenaiCompat => (
                 "auto_openai_compat_probe",
                 "当前是 OpenAI-compatible 后端；会自动探测可用的思考控制参数并缓存成功策略。",
@@ -767,6 +785,9 @@ fn reasoning_control_kind(
     }
     if is_openrouter_like_endpoint(endpoint) {
         return Some(ReasoningControlKind::OpenRouterReasoning);
+    }
+    if is_trustedrouter_like_endpoint(endpoint) {
+        return Some(ReasoningControlKind::TrustedRouterReasoning);
     }
     if is_volcengine_like_endpoint(endpoint)
         && !uses_responses_api
@@ -1090,7 +1111,11 @@ pub fn apply_reasoning_controls(
         (ReasoningControlKind::CerebrasGlmToggle, _) => {
             body["disable_reasoning"] = serde_json::json!(mode == LlmReasoningMode::Off);
         }
-        (ReasoningControlKind::OpenRouterReasoning, _) => {
+        (
+            ReasoningControlKind::OpenRouterReasoning
+            | ReasoningControlKind::TrustedRouterReasoning,
+            _,
+        ) => {
             body["reasoning"] = match standard_effort(mode) {
                 Some(effort) => serde_json::json!({ "effort": effort }),
                 None => serde_json::json!({ "enabled": false }),
@@ -1150,10 +1175,18 @@ pub fn models_url(config: &LlmProviderConfig, provider: &str, base_url: Option<&
         }
     }
     let (default_base_url, _, _) = default_endpoint_parts(provider);
+    if provider == TRUSTEDROUTER {
+        return format!("{default_base_url}/v1/models?output_modalities=text&view=compact");
+    }
     normalize_models_url(
         (provider == CUSTOM).then_some(base_url).flatten(),
         default_base_url,
     )
+}
+
+/// TrustedRouter's model list is public, so the saved key is not sent with it.
+pub fn model_list_needs_key(provider: &str) -> bool {
+    provider != TRUSTEDROUTER
 }
 
 fn normalize_anthropic_models_url(base_url: &str) -> String {
@@ -1967,6 +2000,65 @@ mod tests {
             LlmReasoningMode::ProviderDefault,
         );
         assert!(default_body.get("reasoning").is_none());
+    }
+
+    #[test]
+    fn trustedrouter_preset_and_host_use_unified_reasoning() {
+        let preset = endpoint_for_preview(TRUSTEDROUTER, None, None, ApiFormat::OpenaiCompat);
+        let custom = endpoint_for_preview(
+            "my-gateway",
+            Some("https://api.trustedrouter.com/v1"),
+            Some("openai/gpt-6-luna"),
+            ApiFormat::OpenaiCompat,
+        );
+        for endpoint in [preset, custom] {
+            assert_eq!(
+                reasoning_support(&endpoint, false).strategy.as_deref(),
+                Some("trustedrouter_reasoning")
+            );
+            for (mode, expected) in [
+                (
+                    LlmReasoningMode::Off,
+                    serde_json::json!({ "enabled": false }),
+                ),
+                (
+                    LlmReasoningMode::Light,
+                    serde_json::json!({ "effort": "low" }),
+                ),
+                (
+                    LlmReasoningMode::Deep,
+                    serde_json::json!({ "effort": "high" }),
+                ),
+            ] {
+                let mut body = serde_json::json!({});
+                apply_reasoning_controls(&endpoint, false, &mut body, mode);
+                assert_eq!(body, serde_json::json!({ "reasoning": expected }));
+            }
+        }
+
+        let lookalike = endpoint_for_preview(
+            "my-gateway",
+            Some("https://api.trustedrouter.com.evil.test/v1"),
+            Some("openai/gpt-6-luna"),
+            ApiFormat::OpenaiCompat,
+        );
+        assert!(!is_trustedrouter_like_endpoint(&lookalike));
+    }
+
+    #[test]
+    fn trustedrouter_lists_text_models_without_the_key() {
+        let config = LlmProviderConfig::default();
+        assert_eq!(
+            models_url(&config, TRUSTEDROUTER, Some("https://stale-custom.example")),
+            "https://api.trustedrouter.com/v1/models?output_modalities=text&view=compact"
+        );
+        assert!(!model_list_needs_key(TRUSTEDROUTER));
+        assert!(model_list_needs_key(OPENROUTER));
+        assert!(model_list_needs_key("my-gateway"));
+        assert_eq!(
+            keyring_user_for_provider(TRUSTEDROUTER),
+            "trustedrouter-api-key"
+        );
     }
 
     #[test]

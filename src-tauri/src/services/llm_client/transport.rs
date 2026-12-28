@@ -33,7 +33,8 @@ fn reasoning_controls_rejected(endpoint: &LlmEndpoint, status: StatusCode, messa
         return true;
     }
     let n = message.to_ascii_lowercase();
-    llm_provider::is_openrouter_like_endpoint(endpoint)
+    (llm_provider::is_openrouter_like_endpoint(endpoint)
+        || llm_provider::is_trustedrouter_like_endpoint(endpoint))
         && is_parameter_rejection(status)
         && n.contains("reasoning")
         && ["cannot be disabled", "is mandatory", "is required"]
@@ -140,9 +141,12 @@ async fn dispatch_request(
     body: &Value,
     deadline: tokio::time::Instant,
 ) -> Result<reqwest::Response, String> {
-    let request = http_client
+    let mut request = http_client
         .post(request_url_for_backend(endpoint, api_key))
         .headers(headers);
+    if llm_provider::is_trustedrouter_like_endpoint(endpoint) {
+        request = request.header("X-Title", "Light-Whisper");
+    }
     tokio::time::timeout_at(deadline, request.json(body).send())
         .await
         .map_err(|_| "请求超时".to_string())?
@@ -694,6 +698,69 @@ mod auth_recovery_tests {
             assert_eq!(callbacks.load(Ordering::SeqCst), usize::from(first == 401));
             assert_eq!(replacement.is_some(), first == 401);
             server.await.unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod app_title_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    async fn sent_headers(provider: &str) -> Vec<String> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = LlmEndpoint {
+            provider: provider.into(),
+            api_url: format!(
+                "http://{}/v1/chat/completions",
+                listener.local_addr().unwrap()
+            ),
+            model: "test".into(),
+            timeout_secs: 5,
+            api_format: ApiFormat::OpenaiCompat,
+        };
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut headers = Vec::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push(line.trim_end().to_ascii_lowercase());
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+            headers
+        });
+        let headers =
+            llm_provider::build_auth_headers(&ApiFormat::OpenaiCompat, "test-key").unwrap();
+        dispatch_request(
+            &reqwest::Client::builder().no_proxy().build().unwrap(),
+            &endpoint,
+            "test-key",
+            headers,
+            &serde_json::json!({}),
+            tokio::time::Instant::now() + Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        server.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_trustedrouter_requests_name_the_app() {
+        let title = "x-title: light-whisper".to_string();
+        let headers = sent_headers("trustedrouter").await;
+        assert!(headers.contains(&title), "{headers:?}");
+        assert!(headers.contains(&"authorization: bearer test-key".to_string()));
+        for provider in ["openrouter", "my-gateway"] {
+            let headers = sent_headers(provider).await;
+            assert!(!headers.contains(&title), "{provider}: {headers:?}");
         }
     }
 }
