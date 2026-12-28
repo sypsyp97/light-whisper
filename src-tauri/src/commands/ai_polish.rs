@@ -568,7 +568,7 @@ pub async fn list_ai_models(
         req = req
             .header("x-api-key", &api_key)
             .header("anthropic-version", "2023-06-01");
-    } else {
+    } else if llm_provider::model_list_needs_key(&provider) {
         req = req.header(
             "Authorization",
             format!("Bearer {}", openai_models_bearer(&api_key)),

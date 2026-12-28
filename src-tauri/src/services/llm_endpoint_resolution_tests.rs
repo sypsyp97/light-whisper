@@ -39,6 +39,12 @@ const PRESETS: &[(&str, &str, &str, u64)] = &[
         10,
     ),
     (
+        "trustedrouter",
+        "https://api.trustedrouter.com/v1/chat/completions",
+        "deepseek/deepseek-v4.1-flash",
+        10,
+    ),
+    (
         "custom",
         "http://127.0.0.1:8000/v1/chat/completions",
         "gpt-6-luna",

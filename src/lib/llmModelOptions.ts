@@ -24,6 +24,7 @@ export const llmProviderOptions: ReadonlyArray<LlmProviderOption> = [
   { key: "cerebras", label: "Cerebras", descKey: "settings.cerebrasDesc", baseUrl: "https://api.cerebras.ai", defaultModel: "qwen-3.8-27b", models: ["qwen-3.8-27b", "gpt-oss-120b"] },
   { key: "siliconflow", label: "SiliconFlow", descKey: "settings.siliconflowDesc", baseUrl: "https://api.siliconflow.cn", defaultModel: "Qwen/Qwen3.8-27B", models: ["Qwen/Qwen3.8-27B", "deepseek-ai/DeepSeek-V4.1-Flash", "deepseek-ai/DeepSeek-V4-Pro"] },
   { key: "openrouter", label: "OpenRouter", descKey: "settings.openrouterDesc", baseUrl: "https://openrouter.ai/api", defaultModel: "~deepseek/deepseek-flash-latest", models: ["~deepseek/deepseek-flash-latest"] },
+  { key: "trustedrouter", label: "TrustedRouter", descKey: "settings.trustedrouterDesc", baseUrl: "https://api.trustedrouter.com", defaultModel: "deepseek/deepseek-v4.1-flash", models: ["deepseek/deepseek-v4.1-flash"] },
 ];
 
 export const reasoningModeOptions: ReadonlyArray<{ key: LlmReasoningMode; labelKey: string; descKey: string }> = [

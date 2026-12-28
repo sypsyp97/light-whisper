@@ -75,6 +75,19 @@ describe("OpenRouter provider preset", () => {
   });
 });
 
+describe("TrustedRouter provider preset", () => {
+  it("registers its built-in endpoint and default model", () => {
+    const trustedrouter = findLlmPreset("trustedrouter");
+
+    expect(isFixedPresetProvider("trustedrouter")).toBe(true);
+    expect(trustedrouter.baseUrl).toBe("https://api.trustedrouter.com");
+    expect(trustedrouter.models).toContain(trustedrouter.defaultModel);
+    expect(resolveLlmBaseUrl("trustedrouter", "https://stale-custom.example")).toBe(trustedrouter.baseUrl);
+    expect(resolveLlmModel("trustedrouter")).toBe("deepseek/deepseek-v4.1-flash");
+    expect(resolveLlmModel("trustedrouter", "openai/gpt-6-luna")).toBe("openai/gpt-6-luna");
+  });
+});
+
 describe("current provider model defaults", () => {
   it.each([
     ["cerebras", "qwen-3.8-27b", ["qwen-3.8-27b", "gpt-oss-120b"]],

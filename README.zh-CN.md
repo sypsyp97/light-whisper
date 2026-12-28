@@ -55,7 +55,7 @@ R2T2 的已确认字幕保持不变，预览文本仍可变化。流式识别不
 
 ## AI 服务
 
-润色与助手可以共用模型，也可以分别设置模型。预设包含 OpenAI、xAI、DeepSeek、Cerebras、SiliconFlow 和 OpenRouter，也可添加 OpenAI 兼容或 Anthropic 格式的自定义服务。应用支持 ChatGPT/Codex 和 Grok Build 账号登录。账号权限和用量限制仍然适用。
+润色与助手可以共用模型，也可以分别设置模型。预设包含 OpenAI、xAI、DeepSeek、Cerebras、SiliconFlow、OpenRouter 和 TrustedRouter，也可添加 OpenAI 兼容或 Anthropic 格式的自定义服务。应用支持 ChatGPT/Codex 和 Grok Build 账号登录。账号权限和用量限制仍然适用。
 
 AI 润色、屏幕感知和助手联网搜索均提供**关闭／开启／自动**模式。自动模式使用决策模型判断何时启用对应功能。请在**设置 → 决策模型**中配置。
 

@@ -15,6 +15,7 @@ the built-in lists are discovery fallbacks, not model allowlists.
 | Cerebras | `qwen-3.8-27b` | `https://api.cerebras.ai/v1/chat/completions` | [Chat Completions](https://inference-docs.cerebras.ai/resources/openai) |
 | SiliconFlow | `Qwen/Qwen3.8-27B` | `https://api.siliconflow.cn/v1/chat/completions` | [Chat Completions](https://docs.siliconflow.cn/docs/api/chat-completions-post), [model catalog](https://www.siliconflow.cn/models) |
 | OpenRouter | `~deepseek/deepseek-flash-latest` | `https://openrouter.ai/api/v1/chat/completions` | [Chat Completions](https://openrouter.ai/docs/api-reference/chat-completions), [model catalog](https://openrouter.ai/models) |
+| TrustedRouter | `deepseek/deepseek-v4.1-flash` | `https://api.trustedrouter.com/v1/chat/completions` | [Documentation](https://trustedrouter.com/docs?utm_source=light-whisper), [model catalog](https://trustedrouter.com/models?utm_source=light-whisper) |
 
 OpenAI retains the small-model role previously filled by GPT-4.1 mini. The new
 Cerebras and SiliconFlow Qwen defaults retain native thinking controls. Cerebras
@@ -46,6 +47,12 @@ sends `reasoning.enabled = false`, and the light/balanced/deep tiers map to
 Models flagged `mandatory` by OpenRouter reject
 `reasoning.enabled = false`; the request then retries once without any
 reasoning control and keeps the model default.
+
+TrustedRouter is detected by host in the same way and takes the same `reasoning`
+object. The preset reads its public model catalog without the saved key and asks
+for text models only. Requests to `api.trustedrouter.com` carry
+`X-Title: Light-Whisper`, so TrustedRouter can see that usage came from this
+application; no other provider receives that header.
 
 Chat Completions and Responses requests omit optional output-token limits, so
 the provider chooses its default instead of sharing a fixed 4,096-token budget

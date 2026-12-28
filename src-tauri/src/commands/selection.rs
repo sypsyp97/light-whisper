@@ -619,6 +619,7 @@ mod tests {
             "deepseek",
             "siliconflow",
             "openrouter",
+            "trustedrouter",
             "custom",
             "registered-provider",
         ] {
