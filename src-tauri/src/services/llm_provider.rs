@@ -25,6 +25,7 @@ const XAI: &str = "xai";
 const DEEPSEEK: &str = "deepseek";
 const SILICONFLOW: &str = "siliconflow";
 const OPENROUTER: &str = "openrouter";
+const AIAPI: &str = "aiapi";
 const CUSTOM: &str = "custom";
 
 const PRESET_PROVIDERS: &[&str] = &[
@@ -34,6 +35,7 @@ const PRESET_PROVIDERS: &[&str] = &[
     DEEPSEEK,
     SILICONFLOW,
     OPENROUTER,
+    AIAPI,
     CUSTOM,
 ];
 
@@ -80,6 +82,7 @@ fn default_endpoint_parts(provider: &str) -> (&'static str, &'static str, u64) {
             "~deepseek/deepseek-flash-latest",
             10,
         ),
+        AIAPI => ("https://api.aiapi.network", "glm-5.3-flash", 10),
         CUSTOM => ("http://127.0.0.1:8000", "gpt-6-luna", 10),
         _ => ("https://api.cerebras.ai", "qwen-3.8-27b", 5),
     }
