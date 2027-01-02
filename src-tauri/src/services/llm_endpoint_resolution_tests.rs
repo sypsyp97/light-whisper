@@ -39,6 +39,12 @@ const PRESETS: &[(&str, &str, &str, u64)] = &[
         10,
     ),
     (
+        "aiapi",
+        "https://api.aiapi.network/v1/chat/completions",
+        "glm-5.3-flash",
+        10,
+    ),
+    (
         "custom",
         "http://127.0.0.1:8000/v1/chat/completions",
         "gpt-6-luna",

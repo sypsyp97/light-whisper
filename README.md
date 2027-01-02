@@ -55,7 +55,7 @@ Local engine settings include optional **Audio processing (RE-USE)**. This funct
 
 ## AI services
 
-AI polish and the assistants can use the same model or different models. Presets include OpenAI, xAI, DeepSeek, Cerebras, SiliconFlow, and OpenRouter. You can add a custom OpenAI-compatible or Anthropic provider. You can also use ChatGPT/Codex or Grok Build account login. Account permissions and limits can change which functions are available.
+AI polish and the assistants can use the same model or different models. Presets include OpenAI, xAI, DeepSeek, Cerebras, SiliconFlow, OpenRouter, and AI API (aiapi.network). You can add a custom OpenAI-compatible or Anthropic provider. You can also use ChatGPT/Codex or Grok Build account login. Account permissions and limits can change which functions are available.
 
 AI polish, screen context, and assistant web search have **Off**, **On**, and **Auto** modes. In **Auto** mode, a decision model selects when the app does each task. Set the decision model in **Settings → Decision model**.
 

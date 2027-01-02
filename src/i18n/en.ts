@@ -556,6 +556,7 @@ const en: TranslationSchema = {
     cerebrasDesc: "Ultra-fast inference",
     siliconflowDesc: "OpenAI compatible",
     openrouterDesc: "The Unified Interface For Every Model",
+    aiapiDesc: "OpenAI compatible",
     assistant: "Voice Assistant",
     selectionAssistant: "Selection Assistant",
     selectionAssistantHint: "Select text with the mouse in any Windows app to show a non-focus-stealing toolbar near the cursor.",

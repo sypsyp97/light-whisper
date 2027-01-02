@@ -79,6 +79,7 @@ describe("current provider model defaults", () => {
   it.each([
     ["cerebras", "qwen-3.8-27b", ["qwen-3.8-27b", "gpt-oss-120b"]],
     ["siliconflow", "Qwen/Qwen3.8-27B", ["Qwen/Qwen3.8-27B", "deepseek-ai/DeepSeek-V4.1-Flash", "deepseek-ai/DeepSeek-V4-Pro"]],
+    ["aiapi", "glm-5.3-flash", ["glm-5.3-flash", "glm-5.4", "gpt-6.1-terra"]],
   ] as const)("uses the current %s default and fallback model list", (provider, model, models) => {
     const preset = findLlmPreset(provider);
 

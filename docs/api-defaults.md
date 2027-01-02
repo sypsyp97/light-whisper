@@ -15,6 +15,7 @@ the built-in lists are discovery fallbacks, not model allowlists.
 | Cerebras | `qwen-3.8-27b` | `https://api.cerebras.ai/v1/chat/completions` | [Chat Completions](https://inference-docs.cerebras.ai/resources/openai) |
 | SiliconFlow | `Qwen/Qwen3.8-27B` | `https://api.siliconflow.cn/v1/chat/completions` | [Chat Completions](https://docs.siliconflow.cn/docs/api/chat-completions-post), [model catalog](https://www.siliconflow.cn/models) |
 | OpenRouter | `~deepseek/deepseek-flash-latest` | `https://openrouter.ai/api/v1/chat/completions` | [Chat Completions](https://openrouter.ai/docs/api-reference/chat-completions), [model catalog](https://openrouter.ai/models) |
+| AI API (aiapi.network) | `glm-5.3-flash` | `https://api.aiapi.network/v1/chat/completions` | [Chat Completions, model catalog](https://aiapi.network/models) |
 
 OpenAI retains the small-model role previously filled by GPT-4.1 mini. The new
 Cerebras and SiliconFlow Qwen defaults retain native thinking controls. Cerebras

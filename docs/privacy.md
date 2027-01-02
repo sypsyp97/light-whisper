@@ -64,7 +64,8 @@ Use the policy for your selected service, account and region:
   [DeepSeek](https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html),
   [Cerebras](https://www.cerebras.ai/privacy-policy),
   [SiliconFlow](https://docs.siliconflow.cn/docs/legals/privacy-policy),
-  [OpenRouter](https://openrouter.ai/privacy).
+  [OpenRouter](https://openrouter.ai/privacy),
+  [AI API](https://aiapi.network/privacy).
 - Decision services: [TypeSafe](https://typesafe.ai/legal/privacy-policy),
   [OpenRouter](https://openrouter.ai/privacy),
   [Vercel](https://vercel.com/legal/privacy-notice),
